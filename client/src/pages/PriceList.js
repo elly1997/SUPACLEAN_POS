@@ -1,4 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Ban, BedDouble, Check, Home, Package, Pencil, Plus, Save, Shirt,
+  Tag, Trash2, Truck, WalletCards, X, Zap,
+} from 'lucide-react';
 import { 
   getItems, updateItem, createItem, 
   getServices, getSettings, updateSetting,
@@ -7,6 +11,7 @@ import {
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import './PriceList.css';
 
 const PriceList = () => {
@@ -221,11 +226,9 @@ const PriceList = () => {
   };
 
   const getItemIcon = (category, name) => {
-    if (category === 'gents') return '👔';
-    if (category === 'ladies') return '👗';
-    if (name?.toLowerCase().includes('towel') || name?.toLowerCase().includes('bed')) return '🛏️';
-    if (name?.toLowerCase().includes('curtain')) return '🪟';
-    return '👕';
+    if (category === 'general') return Package;
+    if (name?.toLowerCase().includes('towel') || name?.toLowerCase().includes('bed')) return BedDouble;
+    return Shirt;
   };
 
   const getCategoryLabel = (category) => {
@@ -277,7 +280,7 @@ const PriceList = () => {
             className="dk-btn dk-btn--primary dk-btn--md"
             onClick={() => setShowAddForm(!showAddForm)}
           >
-            {showAddForm ? 'Cancel' : '+ Add New Item'}
+            {showAddForm ? 'Cancel' : <><AppIcon icon={Plus} size={16} /> Add new item</>}
           </button>
         )}
       </div>
@@ -293,19 +296,19 @@ const PriceList = () => {
           className={`tab-btn ${activeTab === 'items' ? 'active' : ''}`}
           onClick={() => setActiveTab('items')}
         >
-          👕 Items & Prices
+          <AppIcon icon={Shirt} size={16} /> Items & prices
         </button>
         <button
           className={`tab-btn ${activeTab === 'services' ? 'active' : ''}`}
           onClick={() => setActiveTab('services')}
         >
-          🚚 Delivery Services
+          <AppIcon icon={Truck} size={16} /> Delivery services
         </button>
         <button
           className={`tab-btn ${activeTab === 'express' ? 'active' : ''}`}
           onClick={() => setActiveTab('express')}
         >
-          ⚡ Express Settings
+          <AppIcon icon={Zap} size={16} /> Express settings
         </button>
       </div>
 
@@ -323,19 +326,19 @@ const PriceList = () => {
               className={`filter-btn ${selectedCategory === 'gents' ? 'active' : ''}`}
               onClick={() => setSelectedCategory('gents')}
             >
-              👔 Gents
+              <AppIcon icon={Shirt} size={16} /> Gents
             </button>
             <button
               className={`filter-btn ${selectedCategory === 'ladies' ? 'active' : ''}`}
               onClick={() => setSelectedCategory('ladies')}
             >
-              👗 Ladies
+              <AppIcon icon={Shirt} size={16} /> Ladies
             </button>
             <button
               className={`filter-btn ${selectedCategory === 'general' ? 'active' : ''}`}
               onClick={() => setSelectedCategory('general')}
             >
-              🏠 General
+              <AppIcon icon={Home} size={16} /> General
             </button>
           </div>
 
@@ -427,7 +430,7 @@ const PriceList = () => {
           {/* Edit Item Form */}
           {editingId !== null && editingItem && isAdmin && (
             <div className="service-edit-card">
-              <h3>✏️ Edit Item</h3>
+              <h3><AppIcon icon={Pencil} size={17} /> Edit item</h3>
               <form onSubmit={(e) => { e.preventDefault(); handleSave(editingId); }}>
                 <div className="edit-form-grid">
                   <div className="form-group-service">
@@ -509,7 +512,7 @@ const PriceList = () => {
           {/* Branch Price Editor */}
           {editingBranchPrice && isAdmin && (
             <div className="service-edit-card">
-              <h3>💰 Edit Branch Price</h3>
+              <h3><AppIcon icon={WalletCards} size={17} /> Edit branch price</h3>
               <div className="edit-form-grid">
                 <div className="form-group-service">
                   <label>Branch</label>
@@ -541,7 +544,7 @@ const PriceList = () => {
                   className="btn-small btn-success"
                   onClick={handleSaveBranchPrice}
                 >
-                  ✓ Save Branch Price
+                  <><AppIcon icon={Check} size={15} /> Save branch price</>
                 </button>
                 {editingBranchPrice.isCustom && (
                   <button 
@@ -549,10 +552,10 @@ const PriceList = () => {
                     className="btn-small btn-warning"
                     onClick={() => handleDeleteBranchPrice(editingBranchPrice.itemId, editingBranchPrice.branchId)}
                   >
-                    🗑️ Delete (Use Base Price)
+                    <><AppIcon icon={Trash2} size={15} /> Delete (use base price)</>
                   </button>
                 )}
-                <button type="button" className="btn-small btn-secondary" onClick={() => setEditingBranchPrice(null)}>✕ Cancel</button>
+                <button type="button" className="btn-small btn-secondary" onClick={() => setEditingBranchPrice(null)}><AppIcon icon={X} size={15} /> Cancel</button>
               </div>
             </div>
           )}
@@ -561,7 +564,7 @@ const PriceList = () => {
           <div className="items-by-category">
             {Object.keys(groupedItems).length === 0 ? (
               <div className="empty-state">
-                <div className="empty-icon">💰</div>
+                <div className="empty-icon"><AppIcon icon={Tag} size={30} /></div>
                 <h3>No Items Found</h3>
                 <p>Add your first item to get started!</p>
               </div>
@@ -569,7 +572,7 @@ const PriceList = () => {
               Object.keys(groupedItems).map(category => (
                 <div key={category} className="category-section">
                   <h2 className="category-title">
-                    {getItemIcon(category, '')} {getCategoryLabel(category)} Items
+                    <AppIcon icon={getItemIcon(category, '')} size={18} /> {getCategoryLabel(category)} items
                     <span className="category-count">({groupedItems[category].length})</span>
                   </h2>
                   <div className="items-table-container">
@@ -589,7 +592,9 @@ const PriceList = () => {
                         {groupedItems[category].filter(item => editingId === null || item.id !== editingId).map(item => (
                           <tr key={item.id} className={!item.is_active ? 'inactive-row' : ''}>
                             <td className="col-icon">
-                              <span className="item-icon">{getItemIcon(item.category, item.name)}</span>
+                              <span className="item-icon">
+                                <AppIcon icon={getItemIcon(item.category, item.name)} size={22} />
+                              </span>
                             </td>
                             <td className="col-name">
                               <div className="item-name-cell">
@@ -615,7 +620,7 @@ const PriceList = () => {
                             </td>
                             <td className="col-status">
                               <span className={`status-badge ${item.is_active ? 'active' : 'inactive'}`}>
-                                {item.is_active ? '✅ Active' : '❌ Inactive'}
+                                {item.is_active ? 'Active' : 'Inactive'}
                               </span>
                             </td>
                             {isAdmin && (
@@ -626,7 +631,7 @@ const PriceList = () => {
                                     onClick={() => handleEdit(item)}
                                     title="Edit Item"
                                   >
-                                    ✏️
+                                    <AppIcon icon={Pencil} size={15} />
                                   </button>
                                   {branches.length > 0 && (
                                     <button
@@ -634,7 +639,7 @@ const PriceList = () => {
                                       onClick={() => handleEditBranchPrice(item.id, branches[0].id)}
                                       title="Branch Price"
                                     >
-                                      💰
+                                      <AppIcon icon={WalletCards} size={15} />
                                     </button>
                                   )}
                                   <button
@@ -642,7 +647,7 @@ const PriceList = () => {
                                     onClick={() => handleDelete(item)}
                                     title={item.is_active ? 'Deactivate' : 'Activate'}
                                   >
-                                    {item.is_active ? '🚫' : '✅'}
+                                    <AppIcon icon={item.is_active ? Ban : Check} size={15} />
                                   </button>
                                 </div>
                               </td>
@@ -666,7 +671,7 @@ const PriceList = () => {
               <div key={service.id} className="service-card">
                 <div className="service-card-header">
                   <div className="service-info">
-                    <span className="service-icon-large">🚚</span>
+                    <span className="service-icon-large"><AppIcon icon={Truck} size={24} /></span>
                     <div className="service-details">
                       <h3 className="service-name">{service.name}</h3>
                       {service.description && (
@@ -798,7 +803,7 @@ const PriceList = () => {
 
           <div className="settings-actions">
             <button className="btn-primary" onClick={handleSaveSettings}>
-              💾 Save Express Settings
+              <><AppIcon icon={Save} size={16} /> Save express settings</>
             </button>
             <button className="btn-secondary" onClick={loadExpressSettings}>
               Reset Changes

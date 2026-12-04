@@ -1,4 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import {
+  CalendarDays, Check, Landmark, LoaderCircle, Printer,
+  RefreshCw, Save, Send,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import {
   getTodayCashSummary,
@@ -26,6 +30,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBusinessDay } from '../contexts/BusinessDayContext';
 import useHorizontalScrollRegion from '../hooks/useHorizontalScrollRegion';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import { receiptWidthCss } from '../utils/receiptPrintConfig';
 import { formatCustomerReceiptId } from '../utils/receiptId';
 import { getBusinessTodayYmd, formatBusinessDayLabel } from '../utils/businessDate';
@@ -668,7 +673,7 @@ const CashManagement = () => {
         </div>
         {errorMessage && (
           <button onClick={loadData} className="btn-secondary" type="button" style={{ marginTop: '1rem' }}>
-            🔄 Try again
+            <><AppIcon icon={RefreshCw} size={16} /> Try again</>
           </button>
         )}
       </div>
@@ -900,14 +905,14 @@ const CashManagement = () => {
         <div className="header-actions">
           <WorkingDayPicker id="cash-working-day" />
           <button onClick={handleTestReceiptPrint} className="dk-btn dk-btn--secondary dk-btn--md" type="button" title="Open print dialog to test PDA/thermal printer">
-            🖨️ Test receipt print
+            <><AppIcon icon={Printer} size={16} /> Test receipt print</>
           </button>
           <button onClick={loadData} className="dk-btn dk-btn--secondary dk-btn--md" type="button">
-            🔄 Refresh
+            <><AppIcon icon={RefreshCw} size={16} /> Refresh</>
           </button>
           {!summary.all_branches && !summaryReconciled && canReconcile && (
             <button onClick={handleReconcile} className="dk-btn dk-btn--success dk-btn--md" type="button">
-              ✅ Reconcile & send to director
+              <><AppIcon icon={Check} size={16} /> Reconcile & send to director</>
             </button>
           )}
           {!summary.all_branches && summaryReconciled && canReconcile && (
@@ -917,7 +922,7 @@ const CashManagement = () => {
               type="button"
               disabled={sendingReportDate === (activeDate || today)}
             >
-              {sendingReportDate === (activeDate || today) ? 'Sending…' : '📤 Send to director'}
+              {sendingReportDate === (activeDate || today) ? <><AppIcon icon={LoaderCircle} size={16} className="app-icon--spin" /> Sending…</> : <><AppIcon icon={Send} size={16} /> Send to director</>}
             </button>
           )}
         </div>
@@ -1042,24 +1047,24 @@ const CashManagement = () => {
             </thead>
             <tbody>
               <tr>
-                <td>🌅 Opening Balance</td>
+                <td>Opening balance</td>
                 <td className="num">{parseFloat(summary.opening_balance || 0).toLocaleString()}</td>
                 <td className="text-muted">From previous day&apos;s closing balance</td>
               </tr>
               <tr>
-                <td>🧾 Declared Opening Cash</td>
+                <td>Declared opening cash</td>
                 <td className="num">{declaredOpening.toLocaleString()}</td>
                 <td className="text-muted">Cashier opening session declaration</td>
               </tr>
               <tr>
-                <td>⚖️ Opening Variance</td>
+                <td>Opening variance</td>
                 <td className={`num ${openingVariance < 0 ? 'value-negative' : 'value-positive'}`}>
                   {openingVariance < 0 ? '-' : '+'} {Math.abs(openingVariance).toLocaleString()}
                 </td>
                 <td className="text-muted">Difference between expected and declared opening cash</td>
               </tr>
               <tr>
-                <td>💰 Cash Sales</td>
+                <td>Cash sales</td>
                 <td className="num">{parseFloat(summary.cash_sales || 0).toLocaleString()}</td>
                 <td className="text-muted">
                   <div className="cash-metric-desc">
@@ -1077,7 +1082,7 @@ const CashManagement = () => {
                 </td>
               </tr>
               <tr>
-                <td>📖 Book Sales</td>
+                <td>Book sales</td>
                 <td className="num">{parseFloat(summary.book_sales || 0).toLocaleString()}</td>
                 <td className="text-muted">
                   <div className="cash-metric-desc">
@@ -1095,29 +1100,29 @@ const CashManagement = () => {
                 </td>
               </tr>
               <tr>
-                <td>💳 Card & M-Pesa</td>
+                <td>Card & M-Pesa</td>
                 <td className="num">{(toNum(summary.card_sales) + toNum(summary.mobile_money_sales)).toLocaleString()}</td>
                 <td className="text-muted">Card: {parseFloat(summary.card_sales || 0).toLocaleString()} | M-Pesa: {parseFloat(summary.mobile_money_sales || 0).toLocaleString()}</td>
               </tr>
               <tr>
-                <td>📝 Expenses (Cash)</td>
+                <td>Expenses (cash)</td>
                 <td className="num">- {parseFloat(summary.expenses_from_cash || 0).toLocaleString()}</td>
                 <td className="text-muted">Paid from cash</td>
               </tr>
               <tr>
-                <td>🏦 Bank Deposits</td>
+                <td>Bank deposits</td>
                 <td className="num">- {parseFloat(summary.bank_deposits || 0).toLocaleString()}</td>
                 <td className="text-muted">Deposited to bank</td>
               </tr>
               <tr className="total-row">
-                <td><strong>💵 Cash in Hand (Closing Balance)</strong></td>
+                <td><strong>Cash in hand (closing balance)</strong></td>
                 <td className="num"><strong>TSh {parseFloat(cashInHand).toLocaleString()}</strong></td>
                 <td className="text-muted">Opening + Cash Sales + Book Collections - Cash Expenses - Bank Deposits</td>
               </tr>
               <tr className="total-row">
-                <td><strong>🏁 Closing Balance (Same as Cash in Hand)</strong></td>
+                <td><strong>Closing balance (same as cash in hand)</strong></td>
                 <td className="num"><strong>TSh {parseFloat(summary.closing_balance || cashInHand).toLocaleString()}</strong></td>
-                <td className="text-muted">{summary.is_reconciled ? '✅ Reconciled' : 'Pending reconciliation'}</td>
+                <td className="text-muted">{summary.is_reconciled ? 'Reconciled' : 'Pending reconciliation'}</td>
               </tr>
             </tbody>
           </table>
@@ -1179,7 +1184,7 @@ const CashManagement = () => {
 
       <div className="deposits-section" id="bank-deposits-section">
         <div className="section-header">
-          <h2>🏦 Bank Deposits</h2>
+          <h2><AppIcon icon={Landmark} size={19} /> Bank deposits</h2>
           {!summary.all_branches && (
             <button 
               onClick={() => setShowDepositForm(!showDepositForm)} 
@@ -1362,18 +1367,18 @@ const CashManagement = () => {
       {!summary.all_branches && !summary.is_reconciled && (
         <div className="action-buttons">
           <button onClick={handleSaveSummary} className="btn-primary btn-large" disabled={saving}>
-            {saving ? 'Saving...' : '💾 Save Summary'}
+            {saving ? <><AppIcon icon={LoaderCircle} size={16} className="app-icon--spin" /> Saving…</> : <><AppIcon icon={Save} size={16} /> Save summary</>}
           </button>
         </div>
       )}
 
       {summary.is_reconciled && (summary.all_branches ? (
         <div className="reconciled-badge">
-          <span>✅ One or more branches reconciled for this day</span>
+          <span><AppIcon icon={Check} size={15} /> One or more branches reconciled for this day</span>
         </div>
       ) : (
         <div className="reconciled-badge">
-          <span>✅ This day has been reconciled</span>
+          <span><AppIcon icon={Check} size={15} /> This day has been reconciled</span>
           <small>Reconciled by: {summary.reconciled_by || 'Cashier'}</small>
           {canReconcile && (
           <button
@@ -1382,7 +1387,7 @@ const CashManagement = () => {
             onClick={() => handleSendToDirector(today)}
             disabled={sendingReportDate === today}
           >
-            {sendingReportDate === today ? 'Sending…' : '📤 Send report to director'}
+            {sendingReportDate === today ? <><AppIcon icon={LoaderCircle} size={16} className="app-icon--spin" /> Sending…</> : <><AppIcon icon={Send} size={16} /> Send report to director</>}
           </button>
           )}
         </div>
@@ -1529,7 +1534,7 @@ const CashManagement = () => {
 
       {/* Cashflow report by date range */}
       <div className="cash-range-section">
-        <h2>📅 Cashflow report by date</h2>
+        <h2><AppIcon icon={CalendarDays} size={19} /> Cashflow report by date</h2>
         <p className="subtitle">
           View consolidated {summary.all_branches ? 'all-branches ' : ''}totals for a date range.
           Closing uses: declared opening + cash sales + book sales − cash expenses − bank deposits (deposits are not expenses).

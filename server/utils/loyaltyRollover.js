@@ -1,11 +1,11 @@
 /**
- * Yearly token reset.
+ * Yearly loyalty-point reset.
  *
- * Every customer's token wallet (current_points), lifetime tokens and tier go back to
+ * Every customer's available points, annual tier points and tier go back to
  * 0 / Bronze when a new calendar year (Africa/Dar_es_Salaam) begins. Each wallet with a
  * balance gets an 'expired' loyalty_transactions row so history stays auditable.
  *
- * Mechanism: loyalty_points.token_year records the year a wallet belongs to. The first
+ * The legacy loyalty_points.token_year column records the year a wallet belongs to. The first
  * API request (or boot) in a new year resets all wallets whose token_year is older, in
  * ONE atomic statement, so it is safe on serverless / spun-down hosts (no cron needed)
  * and idempotent if several instances race.
@@ -17,7 +17,7 @@ let columnsReady = null;
 let lastRolloverYear = null;
 let inFlight = null;
 
-/** Add token_year (defaults to the current year for existing + new rows) and redeem audit columns. */
+/** Add the legacy token_year field (defaulted to the current year) and redemption audit columns. */
 function ensureLoyaltyYearColumns() {
   if (!columnsReady) {
     columnsReady = (async () => {
@@ -44,7 +44,7 @@ async function runYearRollover() {
 
   inFlight = (async () => {
     await ensureLoyaltyYearColumns();
-    const description = `Tokens expired — yearly reset (1 Jan ${year})`;
+    const description = `Loyalty points expired — yearly reset (1 Jan ${year})`;
     const result = await db.run(
       `WITH old AS (
          SELECT customer_id, COALESCE(current_points, 0) AS current_points
@@ -71,7 +71,7 @@ async function runYearRollover() {
     );
     lastRolloverYear = year;
     if (result.changes > 0) {
-      console.log(`OK:  Loyalty yearly reset ${year}: ${result.changes} wallet(s) with tokens expired`);
+      console.log(`OK:  Loyalty yearly reset ${year}: ${result.changes} wallet(s) with points expired`);
     }
     return result.changes;
   })();

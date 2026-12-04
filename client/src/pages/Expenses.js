@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Pencil, ReceiptText, Trash2 } from 'lucide-react';
 import { getExpenses, createExpense, updateExpense, deleteExpense, getExpenseSummary, getActiveBankAccounts, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
@@ -6,6 +7,7 @@ import { voidOrRequestExpenseDeletion } from '../utils/expenseDelete';
 import { useBusinessDay } from '../contexts/BusinessDayContext';
 import useHorizontalScrollRegion from '../hooks/useHorizontalScrollRegion';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import { getBusinessTodayYmd, formatBusinessDayLabel } from '../utils/businessDate';
 import WorkingDayPicker from '../components/WorkingDayPicker';
 import './Expenses.css';
@@ -26,9 +28,9 @@ const DEFAULT_EXPENSE_CATEGORIES = [
 ];
 
 const PAYMENT_SOURCES = [
-  { value: 'cash', label: '💵 Cash in Hand' },
-  { value: 'bank', label: '🏦 Cash at Bank' },
-  { value: 'mpesa', label: '📱 M-Pesa' }
+  { value: 'cash', label: 'Cash in Hand' },
+  { value: 'bank', label: 'Cash at Bank' },
+  { value: 'mpesa', label: 'M-Pesa' }
 ];
 
 const Expenses = () => {
@@ -329,7 +331,7 @@ const Expenses = () => {
       <ToastContainer />
       <div className="page-header">
         <div>
-          <h1>📝 Expenses</h1>
+          <h1><AppIcon icon={ReceiptText} size={23} /> Expenses</h1>
           <p className="subtitle">
             {isCatchUpMode
               ? `Posting on ${formatBusinessDayLabel(workingDate)}`
@@ -655,7 +657,7 @@ const Expenses = () => {
                     </td>
                     <td>
                       <span className={`source-badge ${expense.payment_source}`}>
-                        {PAYMENT_SOURCES.find(s => s.value === expense.payment_source)?.label.split(' ')[1] || expense.payment_source}
+                        {PAYMENT_SOURCES.find(s => s.value === expense.payment_source)?.label || expense.payment_source}
                       </span>
                     </td>
                     <td className="description-cell">{expense.description || '-'}</td>
@@ -669,7 +671,7 @@ const Expenses = () => {
                           type="button"
                           title="Edit"
                         >
-                          ✏️
+                          <AppIcon icon={Pencil} size={16} />
                         </button>
                         <button
                           onClick={() => handleDelete(expense)}
@@ -677,7 +679,7 @@ const Expenses = () => {
                           type="button"
                           title={isAdmin ? 'Delete' : 'Request deletion — an admin must approve'}
                         >
-                          🗑️
+                          <AppIcon icon={Trash2} size={16} />
                         </button>
                       </div>
                     </td>
@@ -688,7 +690,7 @@ const Expenses = () => {
           </div>
         ) : (
           <div className="empty-state">
-            <div className="empty-icon">📝</div>
+            <div className="empty-icon"><AppIcon icon={ReceiptText} size={30} /></div>
             <p>No expenses recorded for this date</p>
             <small>Click "Add Expense" to get started</small>
           </div>

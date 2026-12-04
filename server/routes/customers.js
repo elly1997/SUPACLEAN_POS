@@ -7,7 +7,7 @@ const { getBranchFilter, getEffectiveBranchId } = require('../utils/branchFilter
 const { branchCustomerMatchSql, customerBelongsToBranch } = require('../utils/customerBranch');
 const { normalizePhoneDigits, isPlaceholderPhone, digitsOnlySql } = require('../utils/customerPhone');
 const { releaseCompanyWidePhoneLock } = require('../database/ensureLongevitySchema');
-const { sqlYearTokens } = require('../utils/loyaltyYear');
+const { sqlYearPoints } = require('../utils/loyaltyYear');
 
 async function phoneNormalizedForCustomer(phone, excludeId = null, branchId = null) {
   const normalized = normalizePhoneDigits(String(phone || '').trim());
@@ -392,8 +392,9 @@ router.get('/', async (req, res) => {
                 b.name AS branch_name,
                 COALESCE(lp.current_points, 0) AS current_points,
                 COALESCE(lp.lifetime_points, 0) AS lifetime_points,
+                COALESCE(lp.lifetime_points, 0) AS tier_points_this_year,
                 COALESCE(lp.tier, 'Bronze') AS tier,
-                ${sqlYearTokens('c.id')} AS year_tokens,
+                ${sqlYearPoints('c.id')} AS year_points,
                 COALESCE((
                   SELECT SUM(GREATEST(COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0), 0))
                   FROM orders o
@@ -417,7 +418,9 @@ router.get('/', async (req, res) => {
         outstanding_balance: parseFloat(row.outstanding_balance || 0),
         current_points: parseInt(row.current_points || 0),
         lifetime_points: parseInt(row.lifetime_points || 0),
-        year_tokens: parseInt(row.year_tokens || 0),
+        tier_points_this_year: parseInt(row.tier_points_this_year ?? row.lifetime_points ?? 0),
+        year_points: parseInt(row.year_points ?? row.year_tokens ?? 0),
+        year_tokens: parseInt(row.year_points ?? row.year_tokens ?? 0),
         tier: row.tier || 'Bronze',
         branch_id: row.branch_id != null ? row.branch_id : null,
         branch_name: row.branch_name || null
@@ -441,8 +444,9 @@ router.get('/', async (req, res) => {
            (SELECT b.name FROM orders o JOIN branches b ON o.branch_id = b.id WHERE o.customer_id = c.id ORDER BY o.order_date DESC LIMIT 1) AS branch_name,
            COALESCE(lp.current_points, 0) AS current_points,
            COALESCE(lp.lifetime_points, 0) AS lifetime_points,
+           COALESCE(lp.lifetime_points, 0) AS tier_points_this_year,
            COALESCE(lp.tier, 'Bronze') AS tier,
-           ${sqlYearTokens('c.id')} AS year_tokens,
+           ${sqlYearPoints('c.id')} AS year_points,
            COALESCE(SUM(CASE 
              WHEN o.id IS NOT NULL 
              AND o.status != 'collected' 
@@ -491,7 +495,9 @@ router.get('/', async (req, res) => {
       outstanding_balance: parseFloat(row.outstanding_balance || 0),
       current_points: parseInt(row.current_points || 0),
       lifetime_points: parseInt(row.lifetime_points || 0),
-      year_tokens: parseInt(row.year_tokens || 0),
+      tier_points_this_year: parseInt(row.tier_points_this_year ?? row.lifetime_points ?? 0),
+      year_points: parseInt(row.year_points ?? row.year_tokens ?? 0),
+      year_tokens: parseInt(row.year_points ?? row.year_tokens ?? 0),
       tier: row.tier || 'Bronze'
     }));
     res.json(formattedRows);
@@ -841,6 +847,7 @@ router.post('/upload-excel', upload.single('file'), async (req, res) => {
 router.get('/:id/orders', async (req, res) => {
   const { id } = req.params;
   const effectiveBranchId = getEffectiveBranchId(req);
+  const branchFilter = getBranchFilter(req, 'o');
   try {
     // Admin bypasses branch checks
     if (req.user.role !== 'admin') {

@@ -30,11 +30,12 @@ async function validateCoupon({ code, subtotal, branchId = null, customerId = nu
   }
 
   const run = (sql, params) => (client ? client.query(sql, params) : db.get(sql, params));
+  const lockClause = client && increment ? ' FOR UPDATE' : '';
 
   const result = await run(
     `SELECT id, code, type, value, min_order_amount, max_uses, used_count,
             starts_at, expires_at, is_active, branch_id
-       FROM coupons WHERE UPPER(code) = UPPER($1) LIMIT 1`,
+       FROM coupons WHERE UPPER(code) = UPPER($1) LIMIT 1${lockClause}`,
     [cleanCode]
   );
   const row = client ? (result.rows && result.rows[0]) : result;
@@ -55,7 +56,7 @@ async function validateCoupon({ code, subtotal, branchId = null, customerId = nu
   if (row.max_uses > 0 && row.used_count >= row.max_uses) {
     return { valid: false, error: 'This coupon has been fully used' };
   }
-  if (row.branch_id != null && branchId != null && Number(row.branch_id) !== Number(branchId)) {
+  if (row.branch_id != null && (branchId == null || Number(row.branch_id) !== Number(branchId))) {
     return { valid: false, error: 'This coupon is not valid at this branch' };
   }
   const minOrder = row.min_order_amount != null ? parseFloat(row.min_order_amount) : MIN_ORDER_DEFAULT;
@@ -117,17 +118,32 @@ router.post('/validate', async (req, res) => {
 
 // GET /api/coupons/summary — coupon usage/discount totals (for Reports, Task 4.8)
 router.get('/summary', requirePermission('canManageBranches'), async (req, res) => {
+  const { start_date, end_date } = req.query;
+  if ((start_date && !end_date) || (!start_date && end_date)) {
+    return res.status(400).json({ error: 'Start date and end date must be provided together' });
+  }
+
   const branchId = req.effectiveBranchId != null ? req.effectiveBranchId : (req.user?.branchId ?? null);
+  const params = [];
+  const orderFilters = [];
+  if (start_date && end_date) {
+    orderFilters.push(`DATE(o.order_date) BETWEEN $${params.length + 1} AND $${params.length + 2}`);
+    params.push(start_date, end_date);
+  }
+  if (branchId != null) {
+    orderFilters.push(`o.branch_id = $${params.length + 1}`);
+    params.push(branchId);
+  }
+  const orderFilterSql = orderFilters.length ? ` AND ${orderFilters.join(' AND ')}` : '';
+
   try {
-    const params = branchId != null ? [branchId] : [];
-    const branchClause = branchId != null ? 'AND o.branch_id = $1' : '';
     const summary = await db.get(
       `SELECT COUNT(DISTINCT o.id) AS orders_with_coupon,
               COALESCE(SUM(o.discount_amount), 0) AS total_discount
          FROM orders o
         WHERE o.coupon_id IS NOT NULL
           AND COALESCE(o.is_voided, FALSE) = FALSE
-          ${branchClause}`,
+          ${orderFilterSql}`,
       params
     );
     const topCoupons = await db.all(
@@ -135,12 +151,14 @@ router.get('/summary', requirePermission('canManageBranches'), async (req, res) 
               COUNT(DISTINCT o.id) AS times_applied,
               COALESCE(SUM(o.discount_amount), 0) AS discount_given
          FROM coupons c
-         LEFT JOIN orders o ON o.coupon_id = c.id AND COALESCE(o.is_voided, FALSE) = FALSE
+         LEFT JOIN orders o ON o.coupon_id = c.id
+          AND COALESCE(o.is_voided, FALSE) = FALSE
+          ${orderFilterSql}
         GROUP BY c.id, c.code, c.type, c.value, c.used_count
         HAVING COUNT(DISTINCT o.id) > 0
         ORDER BY discount_given DESC
         LIMIT 10`,
-      []
+      params
     );
     res.json({ summary, top_coupons: topCoupons });
   } catch (err) {

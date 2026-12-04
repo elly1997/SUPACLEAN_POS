@@ -1,4 +1,6 @@
 import React from 'react';
+import { PanelsTopLeft, Table2 } from 'lucide-react';
+import AppIcon from './AppIcon';
 import './ListViewToggle.css';
 
 /**
@@ -14,7 +16,7 @@ function ListViewToggle({ view, setView, className = '' }) {
         aria-pressed={view === 'table'}
         title="Table view — best for large lists"
       >
-        📋 Table
+        <AppIcon icon={Table2} size={16} /> Table
       </button>
       <button
         type="button"
@@ -23,7 +25,7 @@ function ListViewToggle({ view, setView, className = '' }) {
         aria-pressed={view === 'card'}
         title="Card view"
       >
-        🃏 Card
+        <AppIcon icon={PanelsTopLeft} size={16} /> Card
       </button>
     </div>
   );

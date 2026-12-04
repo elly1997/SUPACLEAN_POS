@@ -149,12 +149,10 @@
 
 .items-panel-label {
   display: block;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 8px;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .items-panel-hint {
@@ -297,19 +295,31 @@
 
 .search-toggle-compact {
   display: flex;
-  gap: 4px;
+  gap: 8px;
   margin-bottom: 8px;
 }
 
 .search-toggle-compact button {
-  padding: 6px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 84px;
+  min-height: 44px;
+  padding: 8px 12px;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   border-radius: var(--radius-sm);
   font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
   transition: var(--transition);
   color: var(--text-secondary);
   cursor: pointer;
+}
+
+.search-toggle-compact button:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
 }
 
 .search-toggle-compact button:hover {
@@ -332,6 +342,7 @@
 
 .search-input-compact {
   width: 100%;
+  min-height: 44px;
   padding: 10px 40px 10px 12px;
   border: 1.5px solid var(--border-color);
   border-radius: var(--radius-md);
@@ -536,7 +547,7 @@
 
 .search-input-large:focus {
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.1);
+  box-shadow: 0 0 0 3px var(--focus-ring-color);
   background: var(--bg-primary);
 }
 
@@ -1721,7 +1732,7 @@
   background: var(--primary-color);
   color: white;
   box-shadow: 
-    0 2px 8px rgba(0, 122, 255, 0.3),
+    0 1px 3px var(--primary-shadow),
     0 1px 2px rgba(0, 0, 0, 0.1);
 }
 
@@ -1729,14 +1740,14 @@
   background: var(--primary-hover);
   transform: translateY(-1px);
   box-shadow: 
-    0 4px 12px rgba(0, 122, 255, 0.4),
+    0 3px 8px var(--primary-shadow),
     0 2px 4px rgba(0, 0, 0, 0.15);
 }
 
 .btn-primary:active:not(:disabled) {
   transform: scale(0.97);
   box-shadow: 
-    0 1px 4px rgba(0, 122, 255, 0.2),
+    0 1px 3px var(--primary-shadow),
     0 1px 1px rgba(0, 0, 0, 0.05);
 }
 
@@ -1800,6 +1811,46 @@
 }
 
 @media (max-width: 767px) {
+  .order-header-modern {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .order-header-modern h1 {
+    font-size: 24px;
+    line-height: 1.2;
+  }
+
+  .order-header-modern .header-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+  }
+
+  .order-header-modern .working-day-picker {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    width: 100%;
+  }
+
+  .order-header-modern .working-day-picker__control,
+  .order-header-modern .working-day-picker__trigger {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .order-header-modern .header-actions > button {
+    width: 100%;
+    min-height: 48px;
+    justify-content: center;
+  }
+
   .customer-dropdown-list {
     max-height: 180px;
   }
@@ -1838,10 +1889,21 @@
     grid-template-columns: repeat(2, 1fr);
   }
 
+  .service-type-btn:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    width: calc(50% - 4px);
+    justify-self: center;
+  }
+
   .order-item-card {
-    grid-template-columns: 1fr;
+    flex-direction: column;
     align-items: stretch;
     gap: 12px;
+    width: 100%;
+  }
+
+  .order-item-card .item-info {
+    width: 100%;
   }
 
   .item-price-actions {
@@ -2013,6 +2075,7 @@
 .service-type-btn.active {
   border-color: var(--primary-color);
   background: var(--primary-light);
+  color: var(--primary-color);
 }
 
 .service-type-btn .st-icon {
@@ -2061,5 +2124,30 @@
     bottom: 0;
     background: var(--bg-secondary);
     padding: 12px 0;
+  }
+
+  .new-order-modern:has(.empty-order-state) {
+    padding-bottom: 24px;
+  }
+
+  .order-summary-card:has(.empty-order-state) {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .order-summary-card:has(.empty-order-state) .empty-order-state {
+    padding: 18px 8px;
+  }
+
+  .order-summary-card:has(.empty-order-state) .empty-icon {
+    font-size: 36px;
+    margin-bottom: 8px;
+  }
+
+  .order-summary-card:has(.empty-order-state) .empty-order-state small {
+    display: none;
   }
 }

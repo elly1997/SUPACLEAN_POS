@@ -70,6 +70,57 @@
   margin-bottom: 24px;
 }
 
+.orders-lookup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.orders-lookup-group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.orders-lookup-group .form-group {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.orders-lookup-control {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orders-lookup-control input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.orders-lookup-control button {
+  flex-shrink: 0;
+  min-height: 44px;
+  white-space: nowrap;
+}
+
+.orders-lookup-results {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.orders-lookup-results button {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .orders-quick-search {
   display: flex;
   align-items: center;
@@ -110,7 +161,7 @@
 .orders-quick-search-input:focus {
   outline: none;
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 2px rgba(0, 122, 255, 0.2);
+  box-shadow: 0 0 0 2px var(--focus-ring-color);
 }
 
 .orders-search-clear {
@@ -318,12 +369,14 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
+  background: var(--bg-tertiary);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   white-space: nowrap;
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
+  border-bottom: 1px solid var(--border-color);
 }
 
 .orders-table td {
@@ -441,6 +494,65 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
+}
+
+@media (min-width: 1200px) {
+  .orders-table-wrapper > table {
+    width: 100%;
+    min-width: 0;
+    table-layout: fixed;
+  }
+
+  .orders-table-wrapper > table th,
+  .orders-table-wrapper > table td {
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+
+  .orders-table-wrapper > table th {
+    white-space: normal;
+    line-height: 1.25;
+  }
+
+  .orders-table-wrapper > table thead th:nth-child(1),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(1) { width: 3%; }
+  .orders-table-wrapper > table thead th:nth-child(2),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(2) { width: 12%; }
+  .orders-table-wrapper > table thead th:nth-child(3),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(3) { width: 13%; }
+  .orders-table-wrapper > table thead th:nth-child(4),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(4) { width: 13%; }
+  .orders-table-wrapper > table thead th:nth-child(5),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(5) { width: 8%; }
+  .orders-table-wrapper > table thead th:nth-child(6),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(6) { width: 11%; }
+  .orders-table-wrapper > table thead th:nth-child(7),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(7) { width: 8%; }
+  .orders-table-wrapper > table thead th:nth-child(8),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(8) { width: 11%; }
+  .orders-table-wrapper > table thead th:nth-child(9),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(9) { width: 7%; }
+  .orders-table-wrapper > table thead th:nth-child(10),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(10) { width: 14%; }
+
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(2),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(3),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(4),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(6),
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(8) {
+    overflow-wrap: anywhere;
+  }
+
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(10) .orders-actions-v2 {
+    gap: 4px;
+  }
+
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(10) .orders-actions-v2 > button,
+  .orders-table-wrapper > table tbody tr.receipt-group-row > td:nth-child(10) .orders-actions-v2__overflow > button {
+    padding: 6px 8px;
+    font-size: 11px;
+    white-space: normal;
+  }
 }
 
 .empty-state,
@@ -725,6 +837,19 @@
     padding: 12px 0;
   }
 
+  .orders-page .page-header-modern .header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .orders-page .page-header-modern .header-actions > * {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+
   .orders-quick-search {
     flex-direction: column;
     align-items: stretch;
@@ -746,6 +871,23 @@
 }
 
 @media (max-width: 767px) {
+  .orders-page .page-header-modern .header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .orders-page .page-header-modern .header-actions > * {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .orders-lookup-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .orders-filters-section {
     margin-bottom: 16px;
   }

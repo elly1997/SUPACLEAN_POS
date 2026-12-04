@@ -4,6 +4,13 @@ import api from '../api/api';
 import { getBranches } from '../api/api';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  Banknote, Building2, ChartNoAxesCombined, ChevronLeft, ChevronRight,
+  ClipboardList, FileText, Landmark, LayoutDashboard, LogOut, Menu, Moon,
+  Plus, Smartphone, Sun, Tag, Ticket, UsersRound, Volume2, VolumeX,
+  WalletCards, WashingMachine,
+} from 'lucide-react';
+import AppIcon from './AppIcon';
 import OfflineIndicator from './OfflineIndicator';
 import AdminNotificationCenter from './AdminNotificationCenter';
 import { isSoundEnabled, setSoundEnabled } from '../utils/sound';
@@ -153,37 +160,37 @@ const Layout = ({ children }) => {
     {
       label: null,
       items: [
-        { path: '/dashboard', label: 'Dashboard', icon: '📊', permission: 'canViewDashboard', feature: null },
+        { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, permission: 'canViewDashboard', feature: null },
       ]
     },
     {
       label: 'Counter',
       items: [
-        { path: '/new-order', label: 'New Order', icon: '➕', permission: 'canCreateOrders', feature: 'new_order' },
+        { path: '/new-order', label: 'New Order', icon: Plus, permission: 'canCreateOrders', feature: 'new_order' },
       ]
     },
     {
       label: 'Orders & customers',
       items: [
-        { path: '/orders', label: 'Orders', icon: '📋', permission: ['canCreateOrders', 'canManageOrders'], feature: ['new_order', 'order_processing'] },
-        { path: '/customers', label: 'Customers', icon: '👥', permission: null, feature: 'customers' },
-        { path: '/price-list', label: 'Price List', icon: '💰', permission: null, feature: 'price_list_view' },
-        { path: '/monthly-billing', label: 'Monthly Billing', icon: '📄', permission: 'canCreateOrders', feature: 'new_order' },
+        { path: '/orders', label: 'Orders', icon: ClipboardList, permission: ['canCreateOrders', 'canManageOrders'], feature: ['new_order', 'order_processing'] },
+        { path: '/customers', label: 'Customers', icon: UsersRound, permission: null, feature: 'customers' },
+        { path: '/price-list', label: 'Price List', icon: Tag, permission: null, feature: 'price_list_view' },
+        { path: '/monthly-billing', label: 'Monthly Billing', icon: FileText, permission: 'canCreateOrders', feature: 'new_order' },
       ]
     },
     {
       label: 'Money & reports',
       items: [
-        { path: '/cash-management', label: 'Cash Management', icon: '💵', permission: 'canManageCash', feature: 'cash_management' },
-        { path: '/expenses', label: 'Expenses', icon: '📝', permission: 'canManageExpenses', feature: 'expenses' },
-        { path: '/payroll', label: 'Payroll', icon: '👨‍💼', permission: ['canManagePayroll', 'canRecordSalaryAdvances'], feature: 'payroll' },
-        { path: '/reports', label: 'Reports', icon: '📈', permission: 'canViewReports', feature: 'reports_basic' },
+        { path: '/cash-management', label: 'Cash Management', icon: WalletCards, permission: 'canManageCash', feature: 'cash_management' },
+        { path: '/expenses', label: 'Expenses', icon: Banknote, permission: 'canManageExpenses', feature: 'expenses' },
+        { path: '/payroll', label: 'Payroll', icon: UsersRound, permission: ['canManagePayroll', 'canRecordSalaryAdvances'], feature: 'payroll' },
+        { path: '/reports', label: 'Reports', icon: ChartNoAxesCombined, permission: 'canViewReports', feature: 'reports_basic' },
       ]
     },
     {
       label: null,
       items: [
-        { path: '/cleaning-services', label: 'Cleaning Services', icon: '🧹', feature: 'cleaning_services', permission: null },
+        { path: '/cleaning-services', label: 'Cleaning Services', icon: WashingMachine, feature: 'cleaning_services', permission: null },
       ]
     },
   ];
@@ -224,10 +231,10 @@ const Layout = ({ children }) => {
     filteredGroups.push({
       label: 'Admin',
       items: [
-        { path: '/admin/branches', label: 'Branches', icon: '🏢', feature: 'admin' },
-        { path: '/admin/banking', label: 'Banking', icon: '🏦', feature: 'admin' },
-        { path: '/admin/sms-marketing', label: 'SMS Marketing', icon: '📱', feature: 'admin' },
-        { path: '/admin/coupons', label: 'Coupons', icon: '🎟️', feature: 'admin' },
+        { path: '/admin/branches', label: 'Branches', icon: Building2, feature: 'admin' },
+        { path: '/admin/banking', label: 'Banking', icon: Landmark, feature: 'admin' },
+        { path: '/admin/sms-marketing', label: 'SMS Marketing', icon: Smartphone, feature: 'admin' },
+        { path: '/admin/coupons', label: 'Coupons', icon: Ticket, feature: 'admin' },
       ]
     });
   }
@@ -292,7 +299,7 @@ const Layout = ({ children }) => {
                   to={item.path}
                   className={`nav-item ${location.pathname === item.path ? 'active' : ''}`}
                 >
-                  <span className="nav-icon">{item.icon}</span>
+                  <span className="nav-icon"><AppIcon icon={item.icon} size={19} /></span>
                   <span className="nav-label">{item.label}</span>
                 </Link>
               ))}
@@ -309,7 +316,7 @@ const Layout = ({ children }) => {
               aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
               aria-pressed={theme === 'dark'}
             >
-              <span className="icon-switch__glyph" aria-hidden="true">{theme === 'light' ? '🌙' : '☀️'}</span>
+              <span className="icon-switch__glyph" aria-hidden="true"><AppIcon icon={theme === 'light' ? Moon : Sun} size={18} /></span>
             </button>
             <button
               type="button"
@@ -323,7 +330,7 @@ const Layout = ({ children }) => {
               aria-label={soundOn ? 'Turn sound off' : 'Turn sound on'}
               aria-pressed={soundOn}
             >
-              <span className="icon-switch__glyph" aria-hidden="true">{soundOn ? '🔔' : '🔕'}</span>
+              <span className="icon-switch__glyph" aria-hidden="true"><AppIcon icon={soundOn ? Volume2 : VolumeX} size={18} /></span>
             </button>
           </div>
           <button 
@@ -334,7 +341,7 @@ const Layout = ({ children }) => {
             }}
             title="Logout"
           >
-            🚪 Logout
+            <><AppIcon icon={LogOut} size={17} /> Logout</>
           </button>
           <p className="business-info">Arusha, Tanzania</p>
         </div>
@@ -348,7 +355,7 @@ const Layout = ({ children }) => {
             aria-label={desktopSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             title={desktopSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
-            {desktopSidebarCollapsed ? '›' : '‹'}
+            <AppIcon icon={desktopSidebarCollapsed ? ChevronRight : ChevronLeft} size={18} />
           </button>
         )}
         {useDrawer && (
@@ -358,7 +365,7 @@ const Layout = ({ children }) => {
             onClick={() => setMobileMenuOpen(true)}
             aria-label="Open menu"
           >
-            ☰
+            <AppIcon icon={Menu} size={21} />
           </button>
         )}
         {isAdmin && <AdminNotificationCenter />}
@@ -375,6 +382,7 @@ const Layout = ({ children }) => {
                 onClick={() => navigate(item.path)}
                 aria-current={location.pathname === item.path ? 'page' : undefined}
               >
+                <span className="mobile-tab__icon"><AppIcon icon={item.icon} size={18} /></span>
                 <span className="mobile-tab__label">{item.label}</span>
               </button>
             ))}
@@ -384,6 +392,7 @@ const Layout = ({ children }) => {
               onClick={() => setMobileMenuOpen(true)}
               aria-label="More menu"
             >
+              <span className="mobile-tab__icon"><AppIcon icon={Menu} size={18} /></span>
               <span className="mobile-tab__label">More</span>
             </button>
           </nav>

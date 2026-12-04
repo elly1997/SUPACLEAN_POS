@@ -19,7 +19,7 @@ const {
   generateOrderReceiptSms,
   generateCollectionReminder,
   daysOverdueFromEstimated,
-  getTokensForSms,
+  getLoyaltyPointsForSms,
   getCustomerReceiptLabel
 } = require('../utils/sms');
 const { sendSmsWithWhatsAppFallback } = require('../utils/notifications');
@@ -42,7 +42,7 @@ const {
   assertNoPendingVoid,
 } = require('../utils/adminInbox');
 const { sqlActiveOrdersOnly, sqlUnarchivedOrdersOnly } = require('../utils/orderVoidFilter');
-const { sqlYearTokens } = require('../utils/loyaltyYear');
+const { sqlYearPoints } = require('../utils/loyaltyYear');
 const cashManagement = require('./cashManagement');
 const {
   readIdempotencyKey,
@@ -57,6 +57,7 @@ const {
 } = require('../utils/businessDate');
 const { assertWritableBusinessDay } = require('../utils/reconciledDay');
 const { generatePlaceholderPhone, isPlaceholderPhone, normalizePhoneDigits, sanitizeImportPhone, resolveInsertId } = require('../utils/customerPhone');
+const { validateCoupon } = require('./coupons');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
 const fs = require('fs');
@@ -307,7 +308,8 @@ router.get('/', authenticate, requireBranchAccess(), async (req, res) => {
               b.code as branch_code,
               COALESCE(lp.current_points, 0) AS current_points,
               COALESCE(lp.tier, 'Bronze') AS tier,
-              ${sqlYearTokens('c.id')} AS year_tokens
+              ${sqlYearPoints('c.id')} AS year_points,
+              ${sqlYearPoints('c.id')} AS year_tokens
        FROM orders o
        JOIN services s ON o.service_id = s.id
        JOIN customers c ON o.customer_id = c.id
@@ -488,7 +490,8 @@ router.get('/collection-queue', authenticate, requireBranchAccess(), async (req,
                 b.name as branch_name, b.code as branch_code,
                 COALESCE(lp.current_points, 0) AS current_points,
                 COALESCE(lp.tier, 'Bronze') AS tier,
-                ${sqlYearTokens('c.id')} AS year_tokens,
+                ${sqlYearPoints('c.id')} AS year_points,
+                ${sqlYearPoints('c.id')} AS year_tokens,
                 CASE
                   WHEN o.estimated_collection_date IS NOT NULL AND o.estimated_collection_date < CURRENT_TIMESTAMP
                   THEN 1 ELSE 0
@@ -563,7 +566,8 @@ router.get('/receipt/:receiptNumber', authenticate, requireReceiptAccess(), asyn
               b.code as branch_code,
               COALESCE(lp.current_points, 0) AS current_points,
               COALESCE(lp.tier, 'Bronze') AS tier,
-              ${sqlYearTokens('c.id')} AS year_tokens
+              ${sqlYearPoints('c.id')} AS year_points,
+              ${sqlYearPoints('c.id')} AS year_tokens
        FROM orders o
        JOIN services s ON o.service_id = s.id
        JOIN customers c ON o.customer_id = c.id
@@ -847,7 +851,7 @@ router.post('/receipt/:receiptNumber/send-receipt-sms', authenticate, requireBra
     const estimatedDate = first.estimated_collection_date || null;
     // Customer-facing ID only (e.g. "UH 1-25-11"); no item count in the SMS.
     const customerReceiptId = formatCustomerReceiptId(receiptNumber, null, first.branch_code);
-    const tokens = await getTokensForSms(customerId);
+    const loyaltyPoints = await getLoyaltyPointsForSms(customerId);
     const message = generateOrderReceiptSms(
       customerReceiptId,
       customerName,
@@ -856,7 +860,7 @@ router.post('/receipt/:receiptNumber/send-receipt-sms', authenticate, requireBra
       receiptTotal,
       paymentStatus,
       estimatedDate,
-      tokens
+      loyaltyPoints
     );
 
     const result = await sendSmsWithWhatsAppFallback(customerPhone, message, {
@@ -898,7 +902,7 @@ router.post('/receipt/:receiptNumber/send-receipt-sms', authenticate, requireBra
 
 // Search orders by customer phone or name
 router.get('/search/customer', authenticate, requireBranchAccess(), async (req, res) => {
-  const { phone, name, status, customer } = req.query;
+  const { phone, name, status, customer, limit: limitParam, offset: offsetParam } = req.query;
 
   // The client sends a single "customer" term that may be a name or a phone
   // number, so fall back to it when neither dedicated filter is supplied.
@@ -913,17 +917,9 @@ router.get('/search/customer', authenticate, requireBranchAccess(), async (req, 
   const branchFilter = getBranchFilter(req, 'o');
 
   let query = `
-    SELECT o.*, s.name as service_name, s.description as service_description,
-           c.name as customer_name, c.phone as customer_phone, c.email as customer_email,
-           b.name as branch_name,
-           b.code as branch_code,
-           COALESCE(lp.current_points, 0) AS current_points,
-           COALESCE(lp.tier, 'Bronze') AS tier
+    SELECT UPPER(TRIM(o.receipt_number)) AS receipt_key
     FROM orders o
-    JOIN services s ON o.service_id = s.id
     JOIN customers c ON o.customer_id = c.id
-    LEFT JOIN branches b ON o.branch_id = b.id
-    LEFT JOIN loyalty_points lp ON lp.customer_id = c.id
     WHERE 1=1
     ${branchFilter.clause}
   `;
@@ -950,10 +946,47 @@ router.get('/search/customer', authenticate, requireBranchAccess(), async (req, 
     params.push(status);
   }
 
-  query += ' ORDER BY o.order_date DESC LIMIT 20';
+  const limit = Math.min(Math.max(parseInt(limitParam, 10) || 50, 1), 500);
+  const parsedOffset = parseInt(offsetParam, 10);
+  const offset = Number.isFinite(parsedOffset) ? Math.max(parsedOffset, 0) : 0;
+  query += `
+    GROUP BY UPPER(TRIM(o.receipt_number))
+    ORDER BY MAX(o.order_date) DESC NULLS LAST, MAX(o.id) DESC
+    LIMIT ? OFFSET ?
+  `;
 
   try {
-    const rows = await db.all(query, params);
+    const receiptPage = await db.all(query, [...params, limit + 1, offset]);
+    const hasMore = receiptPage.length > limit;
+    const receiptKeys = receiptPage.slice(0, limit).map((row) => row.receipt_key).filter(Boolean);
+    if (receiptKeys.length === 0) {
+      res.set('X-Orders-Has-More', '0');
+      res.set('X-Orders-Page-Receipts', '0');
+      return res.json([]);
+    }
+
+    const keyPlaceholders = receiptKeys.map(() => '?').join(', ');
+    const rows = await db.all(
+      `SELECT o.*, s.name as service_name, s.description as service_description,
+              c.name as customer_name, c.phone as customer_phone, c.email as customer_email,
+              b.name as branch_name,
+              b.code as branch_code,
+              COALESCE(lp.current_points, 0) AS current_points,
+              COALESCE(lp.tier, 'Bronze') AS tier,
+              ${sqlYearPoints('c.id')} AS year_points,
+              ${sqlYearPoints('c.id')} AS year_tokens
+       FROM orders o
+       JOIN services s ON o.service_id = s.id
+       JOIN customers c ON o.customer_id = c.id
+       LEFT JOIN branches b ON o.branch_id = b.id
+       LEFT JOIN loyalty_points lp ON lp.customer_id = c.id
+       WHERE UPPER(TRIM(o.receipt_number)) IN (${keyPlaceholders})
+         ${branchFilter.clause}
+       ORDER BY o.order_date DESC NULLS LAST, o.id DESC`,
+      [...receiptKeys, ...branchFilter.params]
+    );
+    res.set('X-Orders-Has-More', hasMore ? '1' : '0');
+    res.set('X-Orders-Page-Receipts', String(receiptKeys.length));
     res.json(rows);
   } catch (err) {
     console.error('Error searching orders by customer:', err);
@@ -1144,6 +1177,26 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
 
     await client.query('BEGIN');
 
+    let appliedCoupon = null;
+    const couponSubtotal = items.reduce((sum, item) => {
+      const basis = Number(item.discount_basis_total ?? item.total_amount);
+      return sum + (Number.isFinite(basis) ? Math.max(0, basis) : 0);
+    }, 0);
+    if (coupon_code) {
+      appliedCoupon = await validateCoupon({
+        code: coupon_code,
+        subtotal: couponSubtotal,
+        branchId: orderBranchId,
+        customerId: customer_id,
+        client,
+        increment: true,
+      });
+      if (!appliedCoupon.valid) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: appliedCoupon.error || 'Coupon is not valid for this order.' });
+      }
+    }
+
     if (customer.primary_branch_id == null) {
       const otherBranch = await client.query(
         `SELECT 1 FROM orders
@@ -1179,7 +1232,9 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
     }
 
     const results = [];
-    for (const line of items) {
+    let couponDiscountAllocated = 0;
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+      const line = items[itemIndex];
       const service_id = line.service_id;
       if (!service_id) {
         await client.query('ROLLBACK');
@@ -1225,6 +1280,18 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
       const linePaid = line.paid_amount !== undefined ? parseFloat(line.paid_amount) || 0 : 0;
       const linePaymentStatus = line.payment_status || payment_status || 'not_paid';
       const linePaymentMethod = line.payment_method || payment_method || 'cash';
+      const discountBasis = Math.max(0, Number(line.discount_basis_total ?? line.total_amount) || 0);
+      let couponDiscountForLine = 0;
+      if (appliedCoupon?.valid && couponSubtotal > 0) {
+        const remainingCouponDiscount = Math.max(0, roundMoney(appliedCoupon.discount_amount - couponDiscountAllocated));
+        couponDiscountForLine = itemIndex === items.length - 1
+          ? remainingCouponDiscount
+          : Math.min(
+            remainingCouponDiscount,
+            roundMoney(appliedCoupon.discount_amount * (discountBasis / couponSubtotal))
+          );
+      }
+      couponDiscountAllocated = roundMoney(couponDiscountAllocated + couponDiscountForLine);
 
       const validation = validatePayment(
         {
@@ -1244,8 +1311,8 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
           receipt_number, customer_id, service_id, quantity, weight_kg, color, garment_type,
           special_instructions, delivery_type, express_surcharge_multiplier, total_amount,
           paid_amount, payment_status, payment_method, created_by, order_date,
-          estimated_collection_date, branch_id, item_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+          estimated_collection_date, branch_id, item_id, coupon_id, coupon_code, discount_amount
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
         RETURNING id`,
         [
           sharedReceiptNumber,
@@ -1267,6 +1334,9 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
           estimated_collection_date || null,
           orderBranchId,
           line.item_id ? parseInt(line.item_id, 10) : null,
+          appliedCoupon?.coupon?.id ?? null,
+          appliedCoupon?.coupon?.code ?? null,
+          couponDiscountForLine,
         ]
       );
 
@@ -1838,7 +1908,7 @@ router.put('/:id/status', authenticate, requireBranchAccess(), requirePermission
               const paidAmount = parseFloat(receiptSums?.receipt_paid_amount || 0);
               const balanceDue = Math.max(0, totalAmount - paidAmount);
               const daysOverdue = daysOverdueFromEstimated(orderWithCustomer.estimated_collection_date);
-              const tokens = await getTokensForSms(orderWithCustomer.customer_id);
+              const loyaltyPoints = await getLoyaltyPointsForSms(orderWithCustomer.customer_id);
               const readyReceiptLabel = await getCustomerReceiptLabel(orderWithCustomer.receipt_number, {
                 branchId: orderWithCustomer.branch_id,
                 orderId: orderWithCustomer.id,
@@ -1849,7 +1919,7 @@ router.put('/:id/status', authenticate, requireBranchAccess(), requirePermission
                 orderWithCustomer.customer_name,
                 daysOverdue,
                 balanceDue,
-                tokens
+                loyaltyPoints
               );
               
               // Try SMS first; if SMS fails, send via WhatsApp (don't block the response)
@@ -1999,7 +2069,7 @@ router.post('/collect/:receiptNumber', authenticate, requireBranchFeature('colle
           );
         } else {
           console.log(
-            `OK:  Loyalty tokens awarded: ${loyaltyResult?.points_earned ?? 0} from TSh ${loyaltyResult?.cash_paid ?? 0} paid cash to customer ${firstOrder.customer_id}`
+            `OK:  Loyalty points awarded: ${loyaltyResult?.points_earned ?? 0} from TSh ${loyaltyResult?.cash_paid ?? 0} paid cash to customer ${firstOrder.customer_id}`
           );
         }
       } catch (err) {
@@ -2847,7 +2917,7 @@ router.post('/:id/send-notification', authenticate, requireBranchAccess(), requi
       const paidAmount = parseFloat(receiptSums?.receipt_paid_amount || 0);
       const balanceDue = Math.max(0, totalAmount - paidAmount);
       const daysOverdueReady = daysOverdueFromEstimated(order.estimated_collection_date);
-      const tokensReady = await getTokensForSms(order.customer_id);
+      const loyaltyPointsReady = await getLoyaltyPointsForSms(order.customer_id);
       const manualReadyLabel = await getCustomerReceiptLabel(order.receipt_number, {
         branchId: order.branch_id,
         orderId: order.id,
@@ -2858,7 +2928,7 @@ router.post('/:id/send-notification', authenticate, requireBranchAccess(), requi
         order.customer_name,
         daysOverdueReady,
         balanceDue,
-        tokensReady
+        loyaltyPointsReady
       );
     } else if (notification_type === 'reminder') {
       const daysOverdue = daysOverdueFromEstimated(order.estimated_collection_date);
@@ -2875,7 +2945,7 @@ router.post('/:id/send-notification', authenticate, requireBranchAccess(), requi
         0,
         (parseFloat(receiptSums?.receipt_total_amount || 0) - parseFloat(receiptSums?.receipt_paid_amount || 0))
       );
-      const tokensReminder = await getTokensForSms(order.customer_id);
+      const loyaltyPointsReminder = await getLoyaltyPointsForSms(order.customer_id);
       const manualReminderLabel = await getCustomerReceiptLabel(order.receipt_number, {
         branchId: order.branch_id,
         orderId: order.id,
@@ -2886,7 +2956,7 @@ router.post('/:id/send-notification', authenticate, requireBranchAccess(), requi
         order.customer_name,
         daysOverdue,
         balanceDue,
-        tokensReminder
+        loyaltyPointsReminder
       );
     } else {
       return res.status(400).json({ error: 'Invalid notification type' });

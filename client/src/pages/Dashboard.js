@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { ClipboardList, Clock3, Inbox, Search, TriangleAlert } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { getOrders, updateOrderStatus, getCollectionQueue, getOrderDashboardStats, getTodayCashSummary, getCashSummaryRange, getUnreconciledClosings, getAdminInboxCounts } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import { useListViewPreference } from '../hooks/useListViewPreference';
 import ListViewToggle from '../components/ListViewToggle';
+import AppIcon from '../components/AppIcon';
 import Loader from '../components/Loader';
 import { formatReceiptForDisplay } from '../utils/receiptId';
 import useScrollPanel from '../hooks/useScrollPanel';
@@ -440,7 +442,7 @@ const Dashboard = () => {
             </button>
           </div>
           <div className="dashboard-search-wrap">
-            <span className="dashboard-search-icon" aria-hidden>🔍</span>
+            <span className="dashboard-search-icon"><AppIcon icon={Search} size={17} /></span>
             <input
               type="text"
               className="dashboard-search-input"
@@ -483,8 +485,8 @@ const Dashboard = () => {
                         >
                           {formatReceiptForDisplay(receipt.receipt_number, receipt.all_items || [])}
                         </Link>
-                        {isOverdue && hoursOverdue > 0 && <span className="overdue-indicator">⚠️ {hoursOverdue}h overdue</span>}
-                        {timeRemaining && <span className="time-remaining">⏰ {timeRemaining}</span>}
+                        {isOverdue && hoursOverdue > 0 && <span className="overdue-indicator"><AppIcon icon={TriangleAlert} size={14} /> {hoursOverdue}h overdue</span>}
+                        {timeRemaining && <span className="time-remaining"><AppIcon icon={Clock3} size={14} /> {timeRemaining}</span>}
                       </div>
                       <div className="dashboard-list-card-body">
                         <p><strong>{receipt.customer_name}</strong></p>
@@ -552,8 +554,8 @@ const Dashboard = () => {
                           <td className="amount-cell">TSh {(receipt.total_amount || 0).toLocaleString()}</td>
                           <td>{balance > 0 ? <span className="balance-due">TSh {balance.toLocaleString()}</span> : '—'}</td>
                           <td>
-                            {isOverdue && hoursOverdue > 0 && <span className="overdue-indicator">⚠️ {hoursOverdue}h overdue</span>}
-                            {timeRemaining && <span className="time-remaining">⏰ {timeRemaining}</span>}
+                            {Boolean(isOverdue) && hoursOverdue > 0 && <span className="overdue-indicator"><AppIcon icon={TriangleAlert} size={14} /> {hoursOverdue}h overdue</span>}
+                            {timeRemaining && <span className="time-remaining"><AppIcon icon={Clock3} size={14} /> {timeRemaining}</span>}
                             {!isOverdue && !timeRemaining && '—'}
                           </td>
                           <td>
@@ -574,7 +576,7 @@ const Dashboard = () => {
             )
           ) : (
             <div className="empty-state-modern">
-              <div className="empty-icon">📭</div>
+              <div className="empty-icon"><AppIcon icon={Inbox} size={30} /></div>
               <p>{readySearchInput.trim() ? 'No ready orders match that name' : 'No orders ready for collection'}</p>
             </div>
           )}
@@ -588,7 +590,7 @@ const Dashboard = () => {
             </button>
           </div>
           <div className="dashboard-search-wrap">
-            <span className="dashboard-search-icon" aria-hidden>🔍</span>
+            <span className="dashboard-search-icon"><AppIcon icon={Search} size={17} /></span>
             <input
               type="text"
               className="dashboard-search-input"
@@ -684,7 +686,7 @@ const Dashboard = () => {
             )
           ) : (
             <div className="empty-state-modern">
-              <div className="empty-icon">✨</div>
+              <div className="empty-icon"><AppIcon icon={ClipboardList} size={30} /></div>
               <p>{pendingSearchInput.trim() ? 'No pending orders match that name' : 'No pending orders'}</p>
             </div>
           )}

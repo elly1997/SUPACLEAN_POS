@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { FileText, ReceiptText } from 'lucide-react';
 import {
   getCustomers,
   quickAddCustomer,
@@ -12,6 +13,7 @@ import {
 } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import './MonthlyBilling.css';
 
 const defaultBillItem = () => ({ id: Math.random().toString(36).slice(2), description: '', quantity: 1, unit_price: '', total_amount: '' });
@@ -325,12 +327,12 @@ const MonthlyBilling = () => {
           </div>
           <div className="mb-actions">
             <button type="button" className="mb-action-card" onClick={() => setMode('create-bill')}>
-              <span className="mb-action-icon">📄</span>
+              <span className="mb-action-icon"><AppIcon icon={FileText} size={26} /></span>
               <span className="mb-action-label">Create Bill</span>
               <span className="mb-action-desc">Record client details and items (Name, Phone, TIN, VRN, multiple items per bill).</span>
             </button>
             <button type="button" className="mb-action-card" onClick={() => setMode('invoices')}>
-              <span className="mb-action-icon">📋</span>
+              <span className="mb-action-icon"><AppIcon icon={ReceiptText} size={26} /></span>
               <span className="mb-action-label">Invoices</span>
               <span className="mb-action-desc">View and create invoices from bills. Bill ID, billing date, and amount per bill.</span>
             </button>

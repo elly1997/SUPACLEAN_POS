@@ -326,8 +326,8 @@
 }
 
 .dashboard-list-card.overdue {
-  border-color: rgba(239, 68, 68, 0.4);
-  background: rgba(239, 68, 68, 0.06);
+  border-color: var(--danger-color);
+  background: var(--danger-light);
 }
 
 .dashboard-list-card-header {
@@ -371,6 +371,16 @@
   min-width: 720px;
   border-collapse: collapse;
   font-size: 14px;
+}
+
+.ready-queue-card .dashboard-table {
+  min-width: 900px;
+}
+
+.dashboard-table td:first-child,
+.dashboard-table td:nth-child(2),
+.dashboard-table td:nth-child(3) {
+  white-space: nowrap;
 }
 
 .dashboard-table th {
@@ -424,14 +434,6 @@
 
 [data-theme="dark"] .dashboard-table tbody tr:hover {
   background: rgba(255, 255, 255, 0.05);
-}
-
-.dashboard-table tbody tr.row-overdue {
-  background: rgba(239, 68, 68, 0.06);
-}
-
-[data-theme="dark"] .dashboard-table tbody tr.row-overdue {
-  background: rgba(239, 68, 68, 0.12);
 }
 
 /* Design kit: inset status bar on queue tables */
@@ -515,12 +517,8 @@
 }
 
 .order-card-modern.ready.overdue {
-  border-left-color: #ef4444;
-  background: rgba(239, 68, 68, 0.05);
-}
-
-[data-theme="dark"] .order-card-modern.ready.overdue {
-  background: rgba(239, 68, 68, 0.1);
+  border-left-color: var(--danger-color);
+  background: var(--danger-light);
 }
 
 .order-card-modern.pending {
@@ -580,20 +578,13 @@
 }
 
 .dashboard-table .receipt-badge.overdue-badge {
-  background: #ef4444;
+  background: var(--danger-color);
   color: white;
-  border-color: #ef4444;
-  animation: pulse 2s infinite;
+  border-color: var(--danger-color);
 }
 
 .receipt-badge.overdue-badge {
-  background: #ef4444;
-  animation: pulse 2s infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
+  background: var(--danger-color);
 }
 
 .order-info > div:last-child {
@@ -758,6 +749,22 @@
     align-items: flex-start;
   }
 
+  .dashboard-header .header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .dashboard-header .header-actions > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .dashboard-header .list-view-toggle {
+    width: 100%;
+  }
+
   .dashboard-table-wrap {
     max-height: min(50vh, 420px);
   }
@@ -779,6 +786,27 @@
 @media (min-width: 768px) and (max-width: 1024px) {
   .dashboard-grid {
     grid-template-columns: 1fr;
+  }
+
+  .dashboard-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .dashboard-header .header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .dashboard-header .header-actions > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .dashboard-header .list-view-toggle {
+    width: 100%;
   }
 
   .dashboard-queues-grid {
@@ -820,7 +848,8 @@
   }
 
   .dashboard-queues-grid {
-    grid-template-columns: minmax(560px, 1.2fr) minmax(460px, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 900px), 1fr));
+    max-width: none;
   }
 }
 
