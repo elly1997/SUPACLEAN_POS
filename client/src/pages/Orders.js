@@ -2354,44 +2354,58 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
       {showCollectPaymentModal && selectedReceiptForCollect && (() => {
         const balance = selectedReceiptForCollect.balance || 0;
         return (
-          <div className="modal-overlay" onClick={() => handleCancelCollect()}>
-            <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h2><AppIcon icon={PackageCheck} size={19} /> Collect receipt</h2>
-                <button className="modal-close" onClick={handleCancelCollect}>×</button>
+          <div className="collect-receipt-overlay" onClick={() => handleCancelCollect()}>
+            <div
+              className="collect-receipt-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="collect-receipt-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="collect-receipt-modal__header">
+                <h2 id="collect-receipt-title"><AppIcon icon={PackageCheck} size={19} /> Collect receipt</h2>
+                <button
+                  type="button"
+                  className="collect-receipt-modal__close"
+                  aria-label="Close collect receipt"
+                  onClick={handleCancelCollect}
+                >
+                  ×
+                </button>
               </div>
               <form onSubmit={(e) => { e.preventDefault(); handleCollectSubmit(); }}>
-                <div className="modal-body">
-                  <div className="payment-summary">
-                    <div className="payment-item">
-                      <span>Receipt No:</span>
+                <div className="collect-receipt-modal__body">
+                  <div className="collect-receipt-summary">
+                    <div className="collect-receipt-summary__row">
+                      <span>Receipt number</span>
                       <strong>{formatReceiptForDisplay(selectedReceiptForCollect.receipt_number, selectedReceiptForCollect.items)}</strong>
                     </div>
-                    <div className="payment-item">
-                      <span>Customer:</span>
-                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div className="collect-receipt-summary__row">
+                      <span>Customer</span>
+                      <strong className="collect-receipt-summary__customer">
                         {selectedReceiptForCollect.customer_name}
                         <LoyaltyBadge tier={selectedReceiptForCollect.tier} points={selectedReceiptForCollect.current_points} />
                       </strong>
                     </div>
-                    <div className="payment-item">
-                      <span>Total Amount:</span>
+                    <div className="collect-receipt-summary__row">
+                      <span>Total amount</span>
                       <strong>TSh {selectedReceiptForCollect.total_amount.toLocaleString()}</strong>
                     </div>
-                    <div className="payment-item">
-                      <span>Already Paid:</span>
+                    <div className="collect-receipt-summary__row">
+                      <span>Already paid</span>
                       <strong>TSh {selectedReceiptForCollect.paid_amount.toLocaleString()}</strong>
                     </div>
-                    <div className="payment-item balance-due">
-                      <span>Balance Due:</span>
+                    <div className="collect-receipt-summary__row collect-receipt-summary__row--balance">
+                      <span>Balance due</span>
                       <strong>TSh {balance.toLocaleString()}</strong>
                     </div>
                   </div>
                   {balance > 0 && (
                     <>
-                      <div className="form-group">
-                        <label>Final Payment Amount *</label>
+                      <div className="collect-receipt-form-field">
+                        <label htmlFor="collect-receipt-payment-amount">Final payment amount *</label>
                         <input
+                          id="collect-receipt-payment-amount"
                           type="number"
                           inputMode="decimal"
                           value={collectPaymentAmount}
@@ -2403,9 +2417,10 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                           autoFocus
                         />
                       </div>
-                      <div className="form-group">
-                        <label>Payment Method *</label>
+                      <div className="collect-receipt-form-field">
+                        <label htmlFor="collect-receipt-payment-method">Payment method *</label>
                         <select
+                          id="collect-receipt-payment-method"
                           value={collectPaymentMethod}
                           onChange={(e) => setCollectPaymentMethod(e.target.value)}
                           required
@@ -2416,9 +2431,10 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                           <option value="bank_transfer">Bank Transfer</option>
                         </select>
                       </div>
-                      <div className="form-group">
-                        <label>Payment Date *</label>
+                      <div className="collect-receipt-form-field">
+                        <label htmlFor="collect-receipt-payment-date">Payment date *</label>
                         <input
+                          id="collect-receipt-payment-date"
                           type="date"
                           value={collectPaymentDate}
                           onChange={(e) => setCollectPaymentDate(e.target.value)}
@@ -2428,12 +2444,12 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                     </>
                   )}
                   {balance <= 0 && (
-                    <div className="info-notice" style={{ marginTop: '15px', padding: '10px', background: 'var(--success-light)', borderRadius: '8px', fontSize: '14px' }}>
+                    <div className="collect-receipt-paid-notice">
                       <AppIcon icon={Check} size={15} /> No balance due — collecting receipt as fully paid.
                     </div>
                   )}
                 </div>
-                <div className="modal-footer">
+                <div className="collect-receipt-modal__footer">
                   <button type="button" className="btn-secondary" onClick={handleCancelCollect}>
                     Cancel
                   </button>
