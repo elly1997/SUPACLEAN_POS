@@ -1,4 +1,4 @@
-const { sendSMS, generateOrderConfirmation, generateCollectionReminder, calendarDaysUtc, daysOverdueFromEstimated, generateInvoiceReminder, generatePaymentNoticeShort, getTokensForSms, getCustomerReceiptLabel } = require('./sms');
+const { sendSMS, generateOrderConfirmation, generateCollectionReminder, calendarDaysUtc, daysOverdueFromEstimated, generateInvoiceReminder, generatePaymentNoticeShort, getLoyaltyPointsForSms, getCustomerReceiptLabel } = require('./sms');
 const { sendWhatsApp } = require('./whatsapp');
 const db = require('../database/db');
 const { computeDedupeKey, hasRecentDuplicate, hasRecentCategorySms } = require('./smsDedupe');
@@ -52,7 +52,7 @@ async function sendNotification(options) {
 
   // Generate message based on type
   let message = '';
-  const tokens = await getTokensForSms(customerId);
+  const loyaltyPoints = await getLoyaltyPointsForSms(customerId);
   // Every customer-facing receipt ID carries the branch code (e.g. "KN 5-20-11"), including legacy
   // receipts that were stored without it.
   const receiptLabel = orderData.receiptNumber
@@ -70,7 +70,7 @@ async function sendNotification(options) {
         customerName,
         daysOverdue,
         orderData.balanceDue ?? 0,
-        tokens
+        loyaltyPoints
       );
       break;
     }
@@ -88,7 +88,7 @@ async function sendNotification(options) {
         customerName,
         orderData.daysOverdue ?? 0,
         orderData.balanceDue ?? 0,
-        tokens
+        loyaltyPoints
       );
       break;
     case 'balance_reminder':

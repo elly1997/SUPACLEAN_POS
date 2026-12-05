@@ -36,7 +36,7 @@
 .terms-header h2 {
   font-size: 20px;
   font-weight: 700;
-  color: var(--primary-color, #007AFF);
+  color: var(--primary-color);
   margin: 0;
 }
 
@@ -65,7 +65,7 @@
   display: inline-block;
   margin-top: 8px;
   font-size: 14px;
-  color: var(--primary-color, #007AFF);
+  color: var(--primary-color);
   text-decoration: none;
   font-weight: 500;
 }
@@ -90,7 +90,7 @@
 .terms-num {
   flex-shrink: 0;
   font-weight: 700;
-  color: var(--primary-color, #007AFF);
+  color: var(--primary-color);
 }
 
 .terms-item-content {
@@ -124,9 +124,12 @@
 }
 
 .terms-back {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
   font-size: 14px;
-  color: var(--primary-color, #007AFF);
+  color: var(--primary-color);
   text-decoration: none;
   font-weight: 500;
 }

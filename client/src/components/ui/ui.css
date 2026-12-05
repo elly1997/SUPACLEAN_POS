@@ -280,7 +280,7 @@
 .btn-touch--primary {
   background: var(--primary-color);
   color: white;
-  box-shadow: 0 2px 8px rgba(0, 122, 255, 0.3);
+  box-shadow: 0 1px 3px var(--primary-shadow);
 }
 
 .btn-touch--success {

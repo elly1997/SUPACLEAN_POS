@@ -3,6 +3,8 @@ const router = express.Router();
 const db = require('../database/query');
 const { authenticate, requireBranchAccess, requireBranchFeature } = require('../middleware/auth');
 const { getBranchFilter } = require('../utils/branchFilter');
+const { LOYALTY_POINT_VALUE_TSH } = require('../utils/loyaltyConfig');
+const usesPostgres = Boolean(process.env.DATABASE_URL);
 
 router.use(authenticate, requireBranchFeature('reports_basic'));
 
@@ -131,6 +133,7 @@ router.get('/customers', requireBranchAccess(), async (req, res) => {
       ), 0) as monthly_points_redeemed,
       COALESCE(lp.current_points, 0) as current_points,
       COALESCE(lp.lifetime_points, 0) as lifetime_points,
+      COALESCE(lp.lifetime_points, 0) as tier_points_this_year,
       COALESCE(lp.tier, 'Bronze') as tier
     FROM customers c
     LEFT JOIN orders o ON c.id = o.customer_id ${dateFilter}${branchJoinClause}
@@ -151,9 +154,15 @@ router.get('/customers', requireBranchAccess(), async (req, res) => {
     const summary = await db.get(
       `SELECT
          COALESCE(SUM(lp.current_points), 0) AS liability_points,
-         COALESCE(SUM(lp.current_points), 0) * 1000 AS liability_tsh_estimate,
+         COALESCE(SUM(lp.current_points), 0) * ${LOYALTY_POINT_VALUE_TSH} AS liability_tsh_estimate,
          COUNT(*) FILTER (WHERE COALESCE(lp.current_points, 0) > 0) AS customers_with_balance
-       FROM loyalty_points lp`
+       FROM loyalty_points lp
+       WHERE EXISTS (
+         SELECT 1
+           FROM orders o
+          WHERE o.customer_id = lp.customer_id ${dateFilter}${branchJoinClause}
+       )`,
+      params
     ).catch(() => null);
     res.json({
       customers: rows || [],
@@ -161,7 +170,7 @@ router.get('/customers', requireBranchAccess(), async (req, res) => {
         liability_points: Number(summary?.liability_points) || 0,
         liability_tsh_estimate: Number(summary?.liability_tsh_estimate) || 0,
         customers_with_balance: Number(summary?.customers_with_balance) || 0,
-        note: 'liability_tsh_estimate assumes 10 pts = 10,000 TSh (1,000 TSh per point)',
+        note: `Current loyalty point balances for customers with collections in the selected branch and month, estimated at ${LOYALTY_POINT_VALUE_TSH} TSh per point.`,
       },
     });
   } catch (err) {
@@ -210,6 +219,7 @@ router.get('/loyalty/monthly', requireBranchAccess(), async (req, res) => {
         ), 0) as points_redeemed,
         COALESCE(lp.current_points, 0) as current_points,
         COALESCE(lp.lifetime_points, 0) as lifetime_points,
+        COALESCE(lp.lifetime_points, 0) as tier_points_this_year,
         COALESCE(lp.tier, 'Bronze') as tier
       FROM customers c
       INNER JOIN orders o ON c.id = o.customer_id
@@ -248,12 +258,14 @@ router.get('/financial', requireBranchAccess(), async (req, res) => {
     let dateGrouping, dateFormat;
     switch (period) {
       case 'week':
-        dateGrouping = `DATE_TRUNC('week', d.date::date)`;
-        dateFormat = `TO_CHAR(DATE_TRUNC('week', d.date::date), 'YYYY-MM-DD')`;
+        dateGrouping = usesPostgres
+          ? `DATE_TRUNC('week', d.date::date)`
+          : `date(d.date, '-' || ((CAST(strftime('%w', d.date) AS INTEGER) + 6) % 7) || ' days')`;
+        dateFormat = usesPostgres ? `TO_CHAR(${dateGrouping}, 'YYYY-MM-DD')` : dateGrouping;
         break;
       case 'month':
-        dateGrouping = `DATE_TRUNC('month', d.date::date)`;
-        dateFormat = `TO_CHAR(DATE_TRUNC('month', d.date::date), 'YYYY-MM')`;
+        dateGrouping = usesPostgres ? `DATE_TRUNC('month', d.date::date)` : `strftime('%Y-%m', d.date)`;
+        dateFormat = usesPostgres ? `TO_CHAR(${dateGrouping}, 'YYYY-MM')` : dateGrouping;
         break;
       default: // 'day'
         dateGrouping = `d.date`;
@@ -264,16 +276,18 @@ router.get('/financial', requireBranchAccess(), async (req, res) => {
       SELECT 
         ${dateFormat} as period,
         COUNT(*) as days_count,
-        SUM(d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales) as total_revenue,
-        SUM(d.cash_sales) as cash_revenue,
-        SUM(d.book_sales) as book_revenue,
-        SUM(d.card_sales + d.mobile_money_sales) as digital_revenue,
-        SUM(d.expenses_from_cash + d.expenses_from_bank + d.expenses_from_mpesa) as total_expenses,
-        SUM(d.expenses_from_cash) as cash_expenses,
-        SUM(d.expenses_from_bank) as bank_expenses,
-        SUM(d.expenses_from_mpesa) as mpesa_expenses,
-        SUM(d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales) - 
-        SUM(d.expenses_from_cash + d.expenses_from_bank + d.expenses_from_mpesa) as profit,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales ELSE 0 END) as total_revenue,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.cash_sales ELSE 0 END) as cash_revenue,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.book_sales ELSE 0 END) as book_revenue,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.card_sales + d.mobile_money_sales ELSE 0 END) as digital_revenue,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.expenses_from_cash + d.expenses_from_bank + d.expenses_from_mpesa ELSE 0 END) as total_expenses,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.expenses_from_cash ELSE 0 END) as cash_expenses,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.expenses_from_bank ELSE 0 END) as bank_expenses,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN d.expenses_from_mpesa ELSE 0 END) as mpesa_expenses,
+        SUM(CASE WHEN d.is_reconciled = TRUE THEN
+          d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales -
+          d.expenses_from_cash - d.expenses_from_bank - d.expenses_from_mpesa
+          ELSE 0 END) as profit,
         SUM(d.cash_in_hand) as total_cash_in_hand,
         SUM(d.bank_deposits) as total_bank_deposits,
         COUNT(CASE WHEN d.is_reconciled = TRUE THEN 1 END) as reconciled_days
@@ -487,13 +501,15 @@ function pctChange(current, previous) {
 async function fetchFinancialTotals(startDate, endDate, branchFilter) {
   let query = `
     SELECT
-      COALESCE(SUM(d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales), 0) as total_revenue,
-      COALESCE(SUM(d.expenses_from_cash + d.expenses_from_bank + d.expenses_from_mpesa), 0) as total_expenses,
-      COALESCE(SUM(d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales), 0) -
-      COALESCE(SUM(d.expenses_from_cash + d.expenses_from_bank + d.expenses_from_mpesa), 0) as total_profit,
-      COALESCE(SUM(d.cash_sales), 0) as cash_revenue,
-      COALESCE(SUM(d.book_sales), 0) as book_revenue,
-      COALESCE(SUM(d.card_sales + d.mobile_money_sales), 0) as digital_revenue,
+      COALESCE(SUM(CASE WHEN d.is_reconciled = TRUE THEN d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales ELSE 0 END), 0) as total_revenue,
+      COALESCE(SUM(CASE WHEN d.is_reconciled = TRUE THEN d.expenses_from_cash + d.expenses_from_bank + d.expenses_from_mpesa ELSE 0 END), 0) as total_expenses,
+      COALESCE(SUM(CASE WHEN d.is_reconciled = TRUE THEN
+        d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales -
+        d.expenses_from_cash - d.expenses_from_bank - d.expenses_from_mpesa
+        ELSE 0 END), 0) as total_profit,
+      COALESCE(SUM(CASE WHEN d.is_reconciled = TRUE THEN d.cash_sales ELSE 0 END), 0) as cash_revenue,
+      COALESCE(SUM(CASE WHEN d.is_reconciled = TRUE THEN d.book_sales ELSE 0 END), 0) as book_revenue,
+      COALESCE(SUM(CASE WHEN d.is_reconciled = TRUE THEN d.card_sales + d.mobile_money_sales ELSE 0 END), 0) as digital_revenue,
       COUNT(*)::int as summary_rows,
       COUNT(CASE WHEN d.is_reconciled = TRUE THEN 1 END)::int as reconciled_rows,
       COUNT(CASE WHEN COALESCE(d.is_reconciled, FALSE) = FALSE THEN 1 END)::int as open_rows
@@ -605,7 +621,7 @@ router.get('/business-health', requireBranchAccess(), async (req, res) => {
       alerts.push({
         type: 'unreconciled',
         severity: 'warning',
-        message: `${current.open_rows} daily cash summary row(s) in this period are not reconciled. Financial totals may change after close.`,
+        message: `${current.open_rows} daily cash summary row(s) in this period are not reconciled and are excluded from reconciled financial totals.`,
       });
     }
     if (current.total_profit < 0) {

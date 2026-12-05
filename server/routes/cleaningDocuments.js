@@ -134,7 +134,7 @@ router.post('/', async (req, res) => {
 
   try {
     const cust = await db.get(
-      'SELECT id, name, phone, email, address FROM cleaning_customers WHERE id = ? ' + branchFilter.clause,
+      'SELECT cc.id, cc.name, cc.phone, cc.email, cc.address FROM cleaning_customers cc WHERE cc.id = ? ' + branchFilter.clause,
       [cleaning_customer_id, ...branchFilter.params]
     );
     if (!cust) return res.status(404).json({ error: 'Cleaning customer not found' });
@@ -227,7 +227,7 @@ router.post('/:id/payments', async (req, res) => {
     return res.status(400).json({ error: 'amount and payment_date are required' });
   }
 
-  const branchFilter = getBranchFilter(req, 'cd');
+  const branchFilter = getBranchFilter(req, 'cleaning_documents');
   const branchId = req.user?.branchId ?? req.effectiveBranchId ?? null;
   const payAmt = roundMoney(parseFloat(amount));
 

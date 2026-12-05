@@ -93,6 +93,9 @@ const Login = () => {
     <div className="login-container">
       <div className="login-card">
         <div className="login-header">
+          <div className="login-logo-container">
+            <img src="/supaclean-logo.svg" alt="" className="login-logo" />
+          </div>
           <h1>SUPACLEAN POS</h1>
           <p>Laundry & Dry Cleaning Management</p>
         </div>

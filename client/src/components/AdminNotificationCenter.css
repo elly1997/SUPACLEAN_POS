@@ -32,10 +32,9 @@
 }
 
 .admin-inbox__bell-icon {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .admin-inbox__badge {
@@ -46,7 +45,7 @@
   height: 20px;
   padding: 0 5px;
   border-radius: 999px;
-  background: #c2410c;
+  background: var(--danger-color);
   color: #fff;
   font-size: 11px;
   font-weight: 700;
@@ -128,8 +127,8 @@
 }
 
 .admin-inbox__chip.is-active {
-  background: #0f2744;
-  border-color: #0f2744;
+  background: var(--primary-color);
+  border-color: var(--primary-color);
   color: #fff;
 }
 
@@ -193,9 +192,9 @@
 }
 
 .admin-inbox__item.is-pending {
-  border-color: #c2410c;
-  background: linear-gradient(180deg, rgba(194, 65, 12, 0.08), transparent 55%), var(--bg-primary, #fff);
-  box-shadow: inset 3px 0 0 #c2410c;
+  border-color: var(--warning-color);
+  background: var(--warning-light);
+  box-shadow: inset 3px 0 0 var(--warning-color);
 }
 
 .admin-inbox__item-main {
@@ -239,18 +238,18 @@
 }
 
 .admin-inbox__type--void_receipt {
-  background: #ffedd5;
-  color: #9a3412;
+  background: var(--warning-light);
+  color: var(--warning-color);
 }
 
 .admin-inbox__type--cash_short {
-  background: #fee2e2;
-  color: #991b1b;
+  background: var(--danger-light);
+  color: var(--danger-color);
 }
 
 .admin-inbox__type--ai_suggestion {
-  background: #e0f2fe;
-  color: #075985;
+  background: var(--info-light);
+  color: var(--info-color);
 }
 
 .admin-inbox__type--system {
@@ -371,14 +370,14 @@
 }
 
 .admin-inbox__btn--approve {
-  background: #0f2744;
+  background: var(--primary-color);
   color: #fff;
 }
 
 .admin-inbox__btn--reject {
   background: var(--bg-secondary, #fff);
-  border-color: #fecaca;
-  color: #b91c1c;
+  border-color: var(--danger-color);
+  color: var(--danger-color);
 }
 
 .admin-inbox__btn--ghost {
@@ -440,9 +439,9 @@
 }
 
 [data-theme='dark'] .admin-inbox__item.is-pending {
-  background: linear-gradient(180deg, rgba(251, 146, 60, 0.14), transparent 55%), #2c2c2e;
-  border-color: rgba(251, 146, 60, 0.55);
-  box-shadow: inset 3px 0 0 #fb923c;
+  background: var(--warning-light);
+  border-color: var(--warning-color);
+  box-shadow: inset 3px 0 0 var(--warning-color);
 }
 
 [data-theme='dark'] .admin-inbox__item-main {
@@ -455,18 +454,18 @@
 }
 
 [data-theme='dark'] .admin-inbox__type--void_receipt {
-  background: rgba(251, 146, 60, 0.22);
-  color: #fdba74;
+  background: var(--warning-light);
+  color: var(--warning-color);
 }
 
 [data-theme='dark'] .admin-inbox__type--cash_short {
-  background: rgba(248, 113, 113, 0.22);
-  color: #fca5a5;
+  background: var(--danger-light);
+  color: var(--danger-color);
 }
 
 [data-theme='dark'] .admin-inbox__type--ai_suggestion {
-  background: rgba(56, 189, 248, 0.2);
-  color: #7dd3fc;
+  background: var(--info-light);
+  color: var(--info-color);
 }
 
 [data-theme='dark'] .admin-inbox__type--system {
@@ -480,15 +479,15 @@
 
 [data-theme='dark'] .admin-inbox__chip.is-active,
 [data-theme='dark'] .admin-inbox__btn--approve {
-  background: #e2e8f0;
-  color: #0f172a;
-  border-color: #e2e8f0;
+  background: var(--primary-color);
+  color: var(--bg-primary);
+  border-color: var(--primary-color);
 }
 
 [data-theme='dark'] .admin-inbox__btn--reject {
   background: transparent;
-  border-color: rgba(248, 113, 113, 0.45);
-  color: #fca5a5;
+  border-color: var(--danger-color);
+  color: var(--danger-color);
 }
 
 [data-theme='dark'] .admin-inbox__btn--ghost {

@@ -242,7 +242,7 @@
 
 .mb-btn-remove:hover {
   background: rgba(244, 67, 54, 0.15);
-  color: #f44336;
+  color: var(--danger-color);
 }
 
 .mb-form-actions {
@@ -310,12 +310,12 @@
 
 .mb-status.paid {
   background: rgba(76, 175, 80, 0.15);
-  color: #4caf50;
+  color: var(--success-color);
 }
 
 .mb-status.overdue {
   background: rgba(244, 67, 54, 0.15);
-  color: #f44336;
+  color: var(--danger-color);
 }
 
 .mb-badge-overdue {
@@ -325,7 +325,7 @@
   font-size: 12px;
   font-weight: 600;
   background: rgba(244, 67, 54, 0.15);
-  color: #f44336;
+  color: var(--danger-color);
   white-space: nowrap;
 }
 

@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bell } from 'lucide-react';
+import AppIcon from './AppIcon';
 import { useNavigate } from 'react-router-dom';
 import {
   getAdminInbox,
@@ -311,7 +313,7 @@ export default function AdminNotificationCenter() {
           if (!open) load();
         }}
       >
-        <span className="admin-inbox__bell-icon" aria-hidden>inbox</span>
+        <span className="admin-inbox__bell-icon"><AppIcon icon={Bell} size={19} /></span>
         {badge > 0 && (
           <span className="admin-inbox__badge">{badge > 99 ? '99+' : badge}</span>
         )}

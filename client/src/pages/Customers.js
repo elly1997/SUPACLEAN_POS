@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Award, Gift, LoaderCircle, Pencil, Smartphone, Upload, X } from 'lucide-react';
 import {
   getCustomers,
   createCustomer,
@@ -8,7 +9,7 @@ import {
   sendBalanceReminder,
   getCustomerLoyalty,
   getLoyaltyTransactions,
-  redeemLoyaltyTokens,
+  redeemLoyaltyPoints,
 } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
@@ -16,15 +17,17 @@ import { useListViewPreference } from '../hooks/useListViewPreference';
 import ListViewToggle from '../components/ListViewToggle';
 import SkeletonList from '../components/SkeletonList';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import LoyaltyBadge from '../components/LoyaltyBadge';
 import { exportToPDF, exportToExcel } from '../utils/exportUtils';
 import {
-  TOKEN_REDEEM_MIN,
-  TOKEN_VALUE_TSH,
+  POINT_REDEEM_MIN,
+  POINT_EARN_SPEND_TSH,
+  POINT_VALUE_TSH,
   REDEEM_PURPOSES,
   redeemPurposeInfo,
-  checkTokenCover,
-} from '../utils/loyaltyTokens';
+  checkPointsCover,
+} from '../utils/loyaltyPoints';
 import './Customers.css';
 
 const CUSTOMERS_EXPORT_COLUMNS = [
@@ -35,9 +38,9 @@ const CUSTOMERS_EXPORT_COLUMNS = [
   { key: 'email', label: 'Email' },
   { key: 'address', label: 'Address' },
   { key: 'tier', label: 'Tier' },
-  { key: 'current_points', label: 'Current Tokens' },
-  { key: 'lifetime_points', label: 'Lifetime Tokens' },
-  { key: 'year_tokens', label: `Tokens ${new Date().getFullYear()}` },
+  { key: 'current_points', label: 'Available Loyalty Points' },
+  { key: 'tier_points_this_year', label: `Tier Points ${new Date().getFullYear()}` },
+  { key: 'year_points', label: `Points Earned ${new Date().getFullYear()}` },
   { key: 'outstanding_balance', label: 'Outstanding Balance' },
   { key: 'tags', label: 'Tags' },
 ];
@@ -45,9 +48,9 @@ const CUSTOMERS_EXPORT_COLUMNS = [
 const Customers = () => {
   const { showToast, ToastContainer } = useToast();
   const { branch, hasPermission, selectedBranchId } = useAuth();
-  // Redeeming tokens is a front-desk action: same roles the server accepts on POST /loyalty/redeem
+  // Redeeming loyalty points is a front-desk action: same roles the server accepts on POST /loyalty/redeem
   // (cashiers, managers, admins, processors). No manager sign-off is required.
-  const canRedeemTokens =
+  const canRedeemPoints =
     hasPermission('canManageOrders') || hasPermission('canManageCash') || hasPermission('canManageCustomers');
   const [listView, setListView] = useListViewPreference();
   const [customers, setCustomers] = useState([]);
@@ -175,6 +178,31 @@ const Customers = () => {
     return Array.isArray(tagsArray) ? tagsArray.join(', ') : (tagsArray || '');
   };
 
+  const renderBalanceCell = (customer) => {
+    const balance = Number(customer.outstanding_balance) || 0;
+    return (
+      <div className="customer-balance-content">
+        <span className={balance > 0 ? 'customer-balance-value customer-balance-value--due' : 'customer-balance-value'}>
+          TSh {(balance > 0 ? balance : 0).toLocaleString()}
+        </span>
+        {balance > 0 && (
+          <button
+            className="btn-small btn-warning"
+            onClick={() => handleSendBalanceReminder(customer.id)}
+            disabled={sendingReminder === customer.id}
+            title="Send balance reminder via SMS/WhatsApp"
+          >
+            {sendingReminder === customer.id ? (
+              <AppIcon icon={LoaderCircle} size={15} className="app-icon--spin" />
+            ) : (
+              <><AppIcon icon={Smartphone} size={15} /> Remind</>
+            )}
+          </button>
+        )}
+      </div>
+    );
+  };
+
   const handleCancelEdit = () => {
     setEditingId(null);
     setEditingCustomer(null);
@@ -218,27 +246,27 @@ const Customers = () => {
     e.preventDefault();
     if (!loyaltyCustomerId) return;
     const value = Math.round(parseFloat(redeemValue) || 0);
-    const cover = checkTokenCover(value, loyaltyData[loyaltyCustomerId]?.current_points ?? 0);
+    const cover = checkPointsCover(value, loyaltyData[loyaltyCustomerId]?.current_points ?? 0);
     if (!cover.ok) {
       showToast(cover.error, 'error');
       return;
     }
     setRedeeming(loyaltyCustomerId);
     try {
-      const res = await redeemLoyaltyTokens({
+      const res = await redeemLoyaltyPoints({
         customerId: loyaltyCustomerId,
         purpose: redeemPurpose,
         valueTSh: value,
         note: redeemNote.trim() || undefined,
       });
-      showToast(res.data?.message || `${cover.tokensNeeded} tokens redeemed (TSh ${value.toLocaleString()})`, 'success');
+      showToast(res.data?.message || `${cover.pointsNeeded} loyalty points redeemed (TSh ${value.toLocaleString()})`, 'success');
       setShowRedeemModal(false);
       setRedeemValue('');
       setRedeemNote('');
       await fetchCustomerLoyalty(loyaltyCustomerId);
       loadCustomers(false);
     } catch (error) {
-      showToast('Error redeeming tokens: ' + (error.response?.data?.error || error.message), 'error');
+      showToast('Error redeeming loyalty points: ' + (error.response?.data?.error || error.message), 'error');
     } finally {
       setRedeeming(null);
     }
@@ -311,7 +339,8 @@ const Customers = () => {
         tier: c.tier ?? 'Bronze',
         current_points: c.current_points ?? 0,
         lifetime_points: c.lifetime_points ?? 0,
-        year_tokens: c.year_tokens ?? 0,
+        tier_points_this_year: c.tier_points_this_year ?? c.lifetime_points ?? 0,
+        year_points: c.year_points ?? c.year_tokens ?? 0,
         outstanding_balance: c.outstanding_balance != null ? c.outstanding_balance : 0,
         tags: c.tags ?? '',
       }));
@@ -376,7 +405,7 @@ const Customers = () => {
             <>
               <div style={{ position: 'relative' }}>
                 <label className="dk-btn dk-btn--secondary dk-btn--md" style={{ cursor: 'pointer', marginRight: '12px' }} title="Upload Excel file with columns: Name, Phone, Email (optional), Address (optional)">
-                  📤 Upload Excel
+                  <AppIcon icon={Upload} size={16} /> Upload Excel
                   <input
                     type="file"
                     accept=".xlsx,.xls,.csv"
@@ -516,11 +545,11 @@ const Customers = () => {
                     <div className="customers-list-card-header">
                       <div className="customer-avatar-table">{(customer.name || '?').charAt(0).toUpperCase()}</div>
                       <strong>{customer.name}</strong>
-                      <LoyaltyBadge tier={customer.tier} points={customer.current_points} yearTokens={customer.year_tokens} />
+                      <LoyaltyBadge tier={customer.tier} points={customer.current_points} yearPoints={customer.year_points ?? customer.year_tokens} />
                     </div>
                     <div className="customers-list-card-body">
                       <p>{customer.phone}</p>
-                      <p className="text-muted">Tokens {new Date().getFullYear()}: <strong>{customer.year_tokens || 0}</strong></p>
+                      <p className="text-muted">Points earned this year: <strong>{customer.year_points ?? customer.year_tokens ?? 0}</strong></p>
                       <p className="text-muted">{customer.email || '—'}</p>
                       <p className="text-muted">{customer.address || '—'}</p>
                       <p>{balance > 0 ? <span style={{ color: 'var(--warning-color)', fontWeight: 'bold' }}>TSh {balance.toLocaleString()}</span> : <span style={{ color: 'var(--success-color)' }}>TSh 0</span>}</p>
@@ -530,10 +559,10 @@ const Customers = () => {
                     </div>
                     <div className="customers-list-card-actions">
                       {hasPermission('canManageCustomers') && editingId !== customer.id && (
-                        <button type="button" className="btn-small btn-primary" onClick={() => handleEdit(customer)}>✏️ Edit</button>
+                        <button type="button" className="btn-small btn-primary" onClick={() => handleEdit(customer)}><AppIcon icon={Pencil} size={15} /> Edit</button>
                       )}
                       {balance > 0 && (
-                        <button type="button" className="btn-small btn-warning" onClick={() => handleSendBalanceReminder(customer.id)} disabled={sendingReminder === customer.id}>📱 Remind</button>
+                        <button type="button" className="btn-small btn-warning" onClick={() => handleSendBalanceReminder(customer.id)} disabled={sendingReminder === customer.id}><AppIcon icon={Smartphone} size={15} /> Remind</button>
                       )}
                     </div>
                   </div>
@@ -570,7 +599,7 @@ const Customers = () => {
           <tbody>
             {customers.length === 0 ? (
               <tr>
-                <td colSpan="8" className="empty-state-modern-cell">
+                <td colSpan="10" className="empty-state-modern-cell">
                   <p className="empty-state-title">No customers found</p>
                   <p className="empty-state-hint">Try a different search or add a new customer above.</p>
                 </td>
@@ -614,6 +643,15 @@ const Customers = () => {
                       </td>
                       <td>
                         <span style={{ color: 'var(--text-secondary)' }}>N/A (Edit mode)</span>
+                      </td>
+                      <td>
+                        <LoyaltyBadge tier={customer.tier} points={customer.current_points} yearPoints={customer.year_points ?? customer.year_tokens} />
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: 2 }}>
+                          {customer.year_points ?? customer.year_tokens ?? 0} points earned in {new Date().getFullYear()}
+                        </div>
+                      </td>
+                      <td className="customer-balance-cell">
+                        {renderBalanceCell(customer)}
                       </td>
                       <td>
                         <input
@@ -665,37 +703,13 @@ const Customers = () => {
                         )}
                       </td>
                       <td>
-                        <LoyaltyBadge tier={customer.tier} points={customer.current_points} yearTokens={customer.year_tokens} />
+                        <LoyaltyBadge tier={customer.tier} points={customer.current_points} yearPoints={customer.year_points ?? customer.year_tokens} />
                         <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: 2 }}>
-                          {customer.year_tokens || 0} in {new Date().getFullYear()}
+                          {customer.year_points ?? customer.year_tokens ?? 0} points earned in {new Date().getFullYear()}
                         </div>
                       </td>
-                      <td>
-                        {(() => {
-                          const balance = customer.outstanding_balance || 0;
-                          return (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                              {balance > 0 ? (
-                                <>
-                                  <span style={{ color: 'var(--warning-color)', fontWeight: 'bold' }}>
-                                    TSh {balance.toLocaleString()}
-                                  </span>
-                                  <button
-                                    className="btn-small btn-warning"
-                                    onClick={() => handleSendBalanceReminder(customer.id)}
-                                    disabled={sendingReminder === customer.id}
-                                    title="Send balance reminder via SMS/WhatsApp"
-                                    style={{ fontSize: '12px', padding: '4px 8px' }}
-                                  >
-                                    {sendingReminder === customer.id ? '⏳' : '📱 Remind'}
-                                  </button>
-                                </>
-                              ) : (
-                                <span style={{ color: 'var(--success-color)' }}>TSh 0</span>
-                              )}
-                            </div>
-                          );
-                        })()}
+                      <td className="customer-balance-cell">
+                        {renderBalanceCell(customer)}
                       </td>
                       <td>
                         {editingTags === customer.id ? (
@@ -746,7 +760,7 @@ const Customers = () => {
                                 onClick={() => handleEditTags(customer)}
                                 style={{ marginLeft: '4px' }}
                               >
-                                ✏️
+                                <AppIcon icon={Pencil} size={15} />
                               </button>
                             )}
                           </div>
@@ -760,27 +774,27 @@ const Customers = () => {
                               className="btn-small btn-primary"
                               onClick={() => handleEdit(customer)}
                             >
-                              ✏️ Edit
+                              <AppIcon icon={Pencil} size={15} /> Edit
                             </button>
                           )}
-                          {canRedeemTokens && (
+                          {canRedeemPoints && (
                             <button
                               className="btn-small btn-info"
                               onClick={() => fetchCustomerLoyalty(customer.id)}
                               disabled={redeeming === customer.id}
                               title="View loyalty points, tier & transactions"
                             >
-                              🏅 Loyalty
+                              <AppIcon icon={Award} size={15} /> Loyalty
                             </button>
                           )}
-                          {(customer.current_points || 0) >= TOKEN_REDEEM_MIN && canRedeemTokens && (
+                          {(customer.current_points || 0) >= POINT_REDEEM_MIN && canRedeemPoints && (
                             <button
                               className="btn-small btn-success"
                               onClick={() => openRedeem(customer.id, customer.current_points)}
                               disabled={redeeming === customer.id}
-                              title="Redeem tokens"
+                              title="Redeem loyalty points"
                             >
-                              🎟️ Redeem
+                              <AppIcon icon={Gift} size={15} /> Redeem
                             </button>
                           )}
                           {(customer.outstanding_balance || 0) > 0 && hasPermission('canManageCustomers') && (
@@ -791,7 +805,7 @@ const Customers = () => {
                               title="Send balance reminder"
                               style={{ marginTop: '4px' }}
                             >
-                              {sendingReminder === customer.id ? '⏳' : '📱 Remind'}
+                              {sendingReminder === customer.id ? <AppIcon icon={LoaderCircle} size={15} className="app-icon--spin" /> : <><AppIcon icon={Smartphone} size={15} /> Remind</>}
                             </button>
                           )}
                         </div>
@@ -820,29 +834,29 @@ const Customers = () => {
       {loyaltyCustomerId && loyaltyData[loyaltyCustomerId] && (
         <div className="loyalty-detail-panel" style={{ marginTop: '16px', padding: '16px', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
-            <h3 style={{ margin: 0, fontSize: '18px' }}>🏅 Loyalty Details</h3>
+            <h3 style={{ margin: 0, fontSize: '18px' }}><AppIcon icon={Award} size={18} /> Loyalty details</h3>
             <button
               className="btn-small btn-secondary"
               onClick={() => setLoyaltyCustomerId(null)}
               style={{ marginLeft: 'auto' }}
             >
-              ✕ Close
+              <><AppIcon icon={X} size={15} /> Close</>
             </button>
           </div>
           <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginBottom: '16px' }}>
             <div style={{ flex: 1, minWidth: '140px', padding: '12px', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>Available tokens</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>Available loyalty points</div>
               <div style={{ fontSize: '24px', fontWeight: 'bold' }}>{loyaltyData[loyaltyCustomerId].current_points}</div>
             </div>
             <div style={{ flex: 1, minWidth: '140px', padding: '12px', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>Lifetime tokens</div>
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>Tier points this year</div>
               <div style={{ fontSize: '24px', fontWeight: 'bold' }}>{loyaltyData[loyaltyCustomerId].lifetime_points}</div>
             </div>
             <div style={{ flex: 1, minWidth: '140px', padding: '12px', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '4px' }}>
                 Earned in {loyaltyData[loyaltyCustomerId].year || new Date().getFullYear()}
               </div>
-              <div style={{ fontSize: '24px', fontWeight: 'bold' }}>{loyaltyData[loyaltyCustomerId].year_tokens ?? 0}</div>
+              <div style={{ fontSize: '24px', fontWeight: 'bold' }}>{loyaltyData[loyaltyCustomerId].year_points ?? loyaltyData[loyaltyCustomerId].year_tokens ?? 0}</div>
               <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Resets to 0 on 1 Jan</div>
             </div>
             <div style={{ flex: 1, minWidth: '140px', padding: '12px', background: 'var(--bg-tertiary)', borderRadius: '8px' }}>
@@ -853,25 +867,25 @@ const Customers = () => {
                 </span>
                 <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
                   {loyaltyData[loyaltyCustomerId].points_to_next_tier != null && loyaltyData[loyaltyCustomerId].points_to_next_tier > 0
-                    ? `${loyaltyData[loyaltyCustomerId].points_to_next_tier} tok to ${loyaltyData[loyaltyCustomerId].next_tier || 'next'}`
+                    ? `${loyaltyData[loyaltyCustomerId].points_to_next_tier} points to ${loyaltyData[loyaltyCustomerId].next_tier || 'next'}`
                     : 'Top tier'}
                 </span>
               </div>
             </div>
           </div>
           <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 0 }}>
-            Earn whole tokens only: 1 / TSh 20,000 paid cash per receipt (40,000 = 2) · 1 token = TSh {TOKEN_VALUE_TSH.toLocaleString()} · Tokens reset to 0 on 1 Jan{loyaltyData[loyaltyCustomerId]?.resets_on ? ` (${loyaltyData[loyaltyCustomerId].resets_on})` : ''}
-            {' · '}Tiers: Silver 51 · Gold 86 · Platinum 136 (lifetime)
+            Earn 1 loyalty point per TSh {POINT_EARN_SPEND_TSH.toLocaleString()} cash collected on a receipt (TSh {(POINT_EARN_SPEND_TSH * 2).toLocaleString()} = 2 points); tier multipliers and upgrade bonuses may add points · 1 point = TSh {POINT_VALUE_TSH.toLocaleString()} · Available points and tier progress reset each 1 Jan{loyaltyData[loyaltyCustomerId]?.resets_on ? ` (${loyaltyData[loyaltyCustomerId].resets_on})` : ''}
+            {' · '}Annual tier thresholds: Silver 51 · Gold 86 · Platinum 136 points
           </p>
           <div style={{ marginBottom: '12px' }}>
-            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '8px' }}>Recent token activity</div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '8px' }}>Recent loyalty point activity</div>
             {(loyaltyTransactions.length > 0 ? (
               <table style={{ width: '100%', fontSize: '13px', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ textAlign: 'left', color: 'var(--text-muted)' }}>
                     <th style={{ padding: '6px 8px' }}>Date</th>
                     <th style={{ padding: '6px 8px' }}>Type</th>
-                    <th style={{ padding: '6px 8px' }}>Tokens</th>
+                    <th style={{ padding: '6px 8px' }}>Points</th>
                     <th style={{ padding: '6px 8px' }}>Description</th>
                   </tr>
                 </thead>
@@ -887,15 +901,15 @@ const Customers = () => {
                 </tbody>
               </table>
             ) : (
-              <div style={{ fontSize: '13px', color: 'var(--text-muted)', padding: '8px 0' }}>No token transactions yet.</div>
+              <div style={{ fontSize: '13px', color: 'var(--text-muted)', padding: '8px 0' }}>No loyalty point transactions yet.</div>
             ))}
           </div>
           <button
             className="btn-small btn-success"
             onClick={() => openRedeem(loyaltyCustomerId, loyaltyData[loyaltyCustomerId].current_points)}
-            disabled={(loyaltyData[loyaltyCustomerId].current_points || 0) < TOKEN_REDEEM_MIN || redeeming === loyaltyCustomerId}
+            disabled={(loyaltyData[loyaltyCustomerId].current_points || 0) < POINT_REDEEM_MIN || redeeming === loyaltyCustomerId}
           >
-            {redeeming === loyaltyCustomerId ? 'Redeeming…' : 'Redeem tokens'}
+            {redeeming === loyaltyCustomerId ? 'Redeeming…' : 'Redeem points'}
           </button>
         </div>
       )}
@@ -903,13 +917,13 @@ const Customers = () => {
         <div className="modal-overlay" onClick={() => setShowRedeemModal(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Redeem tokens</h2>
+              <h2>Redeem loyalty points</h2>
               <button className="modal-close" onClick={() => setShowRedeemModal(false)}>×</button>
             </div>
             <form onSubmit={handleRedeemSubmit}>
               <div className="modal-body">
                 <div className="form-group">
-                  <label>Available tokens</label>
+                  <label>Available loyalty points</label>
                   <input
                     type="number"
                     readOnly
@@ -954,14 +968,14 @@ const Customers = () => {
                   />
                   {(() => {
                     const value = Math.round(parseFloat(redeemValue) || 0);
-                    const cover = value > 0 ? checkTokenCover(value, loyaltyData[loyaltyCustomerId]?.current_points ?? 0) : null;
+                    const cover = value > 0 ? checkPointsCover(value, loyaltyData[loyaltyCustomerId]?.current_points ?? 0) : null;
                     return (
                       <div style={{ fontSize: '12px', marginTop: '4px', color: cover ? (cover.ok ? 'var(--success-color)' : 'var(--danger-color)') : 'var(--text-muted)' }}>
                         {cover
                           ? (cover.ok
-                            ? `Needs ${cover.tokensNeeded} token${cover.tokensNeeded === 1 ? '' : 's'} — ${cover.available - cover.tokensNeeded} left after`
+                            ? `Needs ${cover.pointsNeeded} point${cover.pointsNeeded === 1 ? '' : 's'} — ${cover.available - cover.pointsNeeded} left after`
                             : cover.error)
-                          : `1 token = TSh ${TOKEN_VALUE_TSH.toLocaleString()} · min ${TOKEN_REDEEM_MIN} token`}
+                          : `1 point = TSh ${POINT_VALUE_TSH.toLocaleString()} · min ${POINT_REDEEM_MIN} point`}
                       </div>
                     );
                   })()}

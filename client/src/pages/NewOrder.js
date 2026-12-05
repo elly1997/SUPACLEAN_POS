@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { getServices, getItems, searchCustomers, createCustomer, createOrderBatch, getCustomerOrders, getSettings, sendReceiptSms, validateCoupon, getCustomerLoyalty, redeemLoyaltyTokens } from '../api/api';
+import {
+  Banknote, BedDouble, Check, ClipboardList, CreditCard, Droplets, Landmark,
+  LoaderCircle, Package, PanelTop, RotateCcw, Shirt, ShoppingCart, Smartphone,
+  TriangleAlert, UserRound, WashingMachine, Wind, X, Zap, Clock3,
+} from 'lucide-react';
+import { getServices, getItems, searchCustomers, createCustomer, createOrderBatch, getCustomerOrders, getSettings, sendReceiptSms, validateCoupon, getCustomerLoyalty, redeemLoyaltyPoints } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBusinessDay } from '../contexts/BusinessDayContext';
@@ -9,13 +14,14 @@ import { playSuccessSound } from '../utils/sound';
 import { loadBrandSettings } from '../utils/brandSettings';
 import { getBusinessTodayYmd, ymdToLocalDateTimeInput, formatBusinessDayLabel } from '../utils/businessDate';
 import {
-  TOKEN_VALUE_TSH,
+  POINT_VALUE_TSH,
   REDEEM_PURPOSES,
   redeemPurposeInfo,
-  checkTokenCover,
-  tshToTokens,
-} from '../utils/loyaltyTokens';
+  checkPointsCover,
+  tshToPoints,
+} from '../utils/loyaltyPoints';
 import LoyaltyBadge from '../components/LoyaltyBadge';
+import AppIcon from '../components/AppIcon';
 import WorkingDayPicker from '../components/WorkingDayPicker';
 import useScrollPanel from '../hooks/useScrollPanel';
 import './NewOrder.css';
@@ -189,10 +195,12 @@ const NewOrder = () => {
   // Coupon (Task 4)
   const [couponCodeInput, setCouponCodeInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState(null); // { code, discount_amount, ... }
+  const [couponValidatedSubtotal, setCouponValidatedSubtotal] = useState(null);
+  const [couponValidatedBranchId, setCouponValidatedBranchId] = useState(null);
   const [couponError, setCouponError] = useState('');
   const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [customerLoyalty, setCustomerLoyalty] = useState(null);
-  // Token redemption: cashier/manager states the TSh value (discount / delivery cost / service price)
+  // Loyalty-point redemption: cashier/manager states the TSh value being covered.
   const [redeemPurpose, setRedeemPurpose] = useState('discount');
   const [redeemValue, setRedeemValue] = useState('');
   const [redeemNote, setRedeemNote] = useState('');
@@ -372,15 +380,23 @@ const NewOrder = () => {
     [totalAmount, appliedCoupon]
   );
 
-  // Receipt discount from tokens (discount / service purposes only). Never more than what is
-  // still unpaid after manual + coupon discounts, so tokens are not wasted.
+  useEffect(() => {
+    if (!appliedCoupon) return;
+    if (couponValidatedSubtotal === totalAmount && couponValidatedBranchId === selectedBranchId) return;
+    setAppliedCoupon(null);
+    setCouponValidatedSubtotal(null);
+    setCouponValidatedBranchId(null);
+    setCouponError('Order subtotal or branch changed. Reapply the coupon.');
+  }, [appliedCoupon, couponValidatedSubtotal, couponValidatedBranchId, totalAmount, selectedBranchId]);
+
+  // Receipt discount from points never exceeds the amount left after other discounts.
   const loyaltyDiscount = useMemo(() => {
     if (!appliedRedeem || !redeemPurposeInfo(appliedRedeem.purpose).onReceipt) return 0;
     const room = Math.max(0, totalAmount - manualDiscount - couponDiscount);
     return Math.max(0, Math.min(appliedRedeem.valueTsh, room));
   }, [appliedRedeem, totalAmount, manualDiscount, couponDiscount]);
 
-  // TSh value actually being covered by tokens on this receipt (delivery = full stated cost).
+  // TSh value actually being covered by points on this receipt (delivery = full stated cost).
   const redeemValueTsh = useMemo(() => {
     if (!appliedRedeem) return 0;
     return redeemPurposeInfo(appliedRedeem.purpose).onReceipt ? loyaltyDiscount : appliedRedeem.valueTsh;
@@ -398,6 +414,8 @@ const NewOrder = () => {
     const code = (couponCodeInput || '').trim();
     if (!code) {
       setAppliedCoupon(null);
+      setCouponValidatedSubtotal(null);
+      setCouponValidatedBranchId(null);
       setCouponError('');
       return;
     }
@@ -406,11 +424,15 @@ const NewOrder = () => {
     try {
       const res = await validateCoupon(code, totalAmount, selectedBranchId);
       setAppliedCoupon(res.data?.coupon ? res.data : null);
+      setCouponValidatedSubtotal(res.data?.coupon ? totalAmount : null);
+      setCouponValidatedBranchId(res.data?.coupon ? selectedBranchId : null);
       if (!res.data?.valid) {
         setCouponError(res.data?.error || 'Coupon not valid');
       }
     } catch (error) {
       setAppliedCoupon(null);
+      setCouponValidatedSubtotal(null);
+      setCouponValidatedBranchId(null);
       setCouponError(error.response?.data?.error || 'Could not validate coupon');
     } finally {
       setValidatingCoupon(false);
@@ -420,6 +442,8 @@ const NewOrder = () => {
   const clearCoupon = () => {
     setCouponCodeInput('');
     setAppliedCoupon(null);
+    setCouponValidatedSubtotal(null);
+    setCouponValidatedBranchId(null);
     setCouponError('');
   };
 
@@ -430,11 +454,11 @@ const NewOrder = () => {
     setLoyaltyError('');
   };
 
-  // Live check of the typed value against the customer's token wallet.
+  // Live check of the typed value against the customer's loyalty points balance.
   const redeemCheck = useMemo(() => {
     const value = Math.round(parseFloat(redeemValue) || 0);
     if (value <= 0) return null;
-    return { value, ...checkTokenCover(value, customerLoyalty?.current_points || 0) };
+    return { value, ...checkPointsCover(value, customerLoyalty?.current_points || 0) };
   }, [redeemValue, customerLoyalty?.current_points]);
 
   const applyLoyaltyRedeemPreview = () => {
@@ -449,7 +473,7 @@ const NewOrder = () => {
       setLoyaltyError(`Receipt total is TSh ${totalAmount.toLocaleString()} — cannot cover TSh ${value.toLocaleString()}`);
       return;
     }
-    const cover = checkTokenCover(value, customerLoyalty?.current_points || 0);
+    const cover = checkPointsCover(value, customerLoyalty?.current_points || 0);
     if (!cover.ok) {
       setLoyaltyError(cover.error);
       return;
@@ -459,7 +483,7 @@ const NewOrder = () => {
       return;
     }
     setAppliedRedeem({ purpose: redeemPurpose, valueTsh: value, note: redeemNote.trim() });
-    showToast(`${cover.tokensNeeded} token${cover.tokensNeeded === 1 ? '' : 's'} will cover TSh ${value.toLocaleString()}`, 'success');
+    showToast(`${cover.pointsNeeded} loyalty point${cover.pointsNeeded === 1 ? '' : 's'} will cover TSh ${value.toLocaleString()}`, 'success');
   };
 
   const handleReset = useCallback(() => {
@@ -481,6 +505,15 @@ const NewOrder = () => {
     setTotalAmount(0);
     setReceiptDiscountType('amount');
     setReceiptDiscountValue('');
+    setCouponCodeInput('');
+    setAppliedCoupon(null);
+    setCouponValidatedSubtotal(null);
+    setCouponValidatedBranchId(null);
+    setCouponError('');
+    setAppliedRedeem(null);
+    setRedeemValue('');
+    setRedeemNote('');
+    setLoyaltyError('');
     setOrderDateTime(orderDateSeed());
     setManualReceiptNumber('');
     setSearchTerm('');
@@ -783,8 +816,7 @@ const NewOrder = () => {
       }
       const trimmedManualReceipt = (manualReceiptNumber || '').trim();
 
-      // Validate the token redemption BEFORE saving anything (balance, receipt cap, manager rule),
-      // so a discount is never printed for tokens the customer cannot cover.
+      // Validate point redemption before saving so the applied discount matches the wallet balance.
       const redeemPayloadBase =
         appliedRedeem && redeemValueTsh > 0
           ? {
@@ -797,10 +829,10 @@ const NewOrder = () => {
           : null;
       if (redeemPayloadBase) {
         try {
-          await redeemLoyaltyTokens({ ...redeemPayloadBase, dryRun: true });
+          await redeemLoyaltyPoints({ ...redeemPayloadBase, dryRun: true });
         } catch (redeemErr) {
           throw new Error(
-            'Token redemption not allowed: ' + (redeemErr.response?.data?.error || redeemErr.message)
+            'Loyalty point redemption not allowed: ' + (redeemErr.response?.data?.error || redeemErr.message)
           );
         }
       }
@@ -842,6 +874,7 @@ const NewOrder = () => {
           delivery_type: item.delivery_type || 'standard',
           express_surcharge_multiplier: item.express_surcharge_multiplier || 0,
           total_amount: itemTotal,
+          discount_basis_total: preDiscountLineTotals[i],
           paid_amount: itemPayment,
           payment_status: orderData.payment_status,
           payment_method: orderData.payment_method,
@@ -857,7 +890,9 @@ const NewOrder = () => {
         payment_method: orderData.payment_method,
         created_by: 'Cashier',
         receipt_number: trimmedManualReceipt || undefined,
-        ...(appliedCoupon?.code ? { coupon_code: appliedCoupon.code } : {}),
+        ...((appliedCoupon?.coupon?.code || appliedCoupon?.code)
+          ? { coupon_code: appliedCoupon.coupon?.code || appliedCoupon.code }
+          : {}),
         ...(effectiveBranchId ? { branch_id: effectiveBranchId } : {}),
       });
 
@@ -868,23 +903,22 @@ const NewOrder = () => {
         try {
           setRedeemingLoyalty(true);
           const firstOrderId = receipts[0]?.order?.id || receipts[0]?.id;
-          const redeemRes = await redeemLoyaltyTokens({ ...redeemPayloadBase, orderId: firstOrderId });
+          const redeemRes = await redeemLoyaltyPoints({ ...redeemPayloadBase, orderId: firstOrderId });
           redeemResult = redeemRes.data || null;
           clearLoyaltyRedeem();
-          const used = Number(redeemResult?.tokens_redeemed) || 0;
+          const used = Number(redeemResult?.points_redeemed) || 0;
           setCustomerLoyalty((prev) =>
             prev
               ? {
                   ...prev,
                   current_points: Math.max(0, (prev.current_points || 0) - used),
-                  current_tokens: Math.max(0, (prev.current_tokens || prev.current_points || 0) - used),
                 }
               : prev
           );
         } catch (loyaltyErr) {
           console.error('Loyalty redeem after order failed:', loyaltyErr);
           showToast(
-            'Order saved, but tokens were not deducted: ' +
+            'Order saved, but loyalty points were not deducted: ' +
               (loyaltyErr.response?.data?.error || loyaltyErr.message),
             'warning'
           );
@@ -951,7 +985,7 @@ const NewOrder = () => {
 
   const RECEIPT_COMPACT_THRESHOLD = 12;
 
-  const combineReceipts = async (receipts, customer, total, paymentData, discount = 0, brand = null, couponCode = null, tokenRedeem = null) => {
+  const combineReceipts = async (receipts, customer, total, paymentData, discount = 0, brand = null, couponCode = null, pointsRedeem = null) => {
     const businessName = (brand && brand.business_name) || 'SUPACLEAN';
     const tagline = (brand && brand.business_tagline) || 'Laundry & Dry Cleaning';
     const footerLine = (brand && brand.receipt_footer) || 'Thank you for choosing SUPACLEAN!';
@@ -1025,17 +1059,17 @@ Phone: ${customer.phone}
     if ((Number(discount) || 0) > 0) {
       footerText += `DISCOUNT: -TSh ${Number(discount).toLocaleString()}${couponCode ? ` (Coupon: ${couponCode})` : ''}\n`;
     }
-    if (tokenRedeem && Number(tokenRedeem.tokens_redeemed) > 0) {
-      const t = Number(tokenRedeem.tokens_redeemed);
-      const v = Number(tokenRedeem.value_tsh) || 0;
+    if (pointsRedeem && Number(pointsRedeem.points_redeemed) > 0) {
+      const pointsUsed = Number(pointsRedeem.points_redeemed);
+      const value = Number(pointsRedeem.value_tsh) || 0;
       const what =
-        tokenRedeem.purpose === 'delivery'
+        pointsRedeem.purpose === 'delivery'
           ? 'Free pickup/delivery'
-          : tokenRedeem.purpose === 'service'
+          : pointsRedeem.purpose === 'service'
             ? 'Service covered'
             : 'Discount';
-      footerText += `TOKENS USED: ${t} (TSh ${v.toLocaleString()}) - ${what}\n`;
-      footerText += `TOKENS LEFT: ${Number(tokenRedeem.current_points) || 0}\n`;
+      footerText += `LOYALTY POINTS USED: ${pointsUsed} (TSh ${value.toLocaleString()}) - ${what}\n`;
+      footerText += `LOYALTY POINTS LEFT: ${Number(pointsRedeem.current_points) || 0}\n`;
     }
     footerText += `TOTAL: TSh ${finalTotal.toLocaleString()}\n`;
     if (paymentData.payment_status === 'not_paid') {
@@ -1259,43 +1293,23 @@ Phone: ${customer.phone}
   };
 
   const getServiceIcon = (serviceName) => {
-    if (serviceName.includes('Wash')) return '🧺';
-    if (serviceName.includes('Press')) return '👔';
-    if (serviceName.includes('Express')) return '⚡';
-    if (serviceName.includes('Suit')) return '👔';
-    if (serviceName.includes('Shirt')) return '👕';
-    if (serviceName.includes('Trouser')) return '👖';
-    if (serviceName.includes('Coat')) return '🧥';
-    if (serviceName.includes('Dress')) return '👗';
-    if (serviceName.includes('Skirt')) return '👗';
-    if (serviceName.includes('Bed')) return '🛏️';
-    if (serviceName.includes('Curtain')) return '🪟';
-    if (serviceName.includes('Carpet')) return '🏺';
-    return '👕';
+    if (serviceName.includes('Wash')) return Droplets;
+    if (serviceName.includes('Press')) return Shirt;
+    if (serviceName.includes('Express')) return Zap;
+    if (serviceName.includes('Bed')) return BedDouble;
+    if (serviceName.includes('Curtain') || serviceName.includes('Carpet')) return PanelTop;
+    return Shirt;
   };
 
   const getItemIcon = (itemName, category) => {
     const name = (itemName || '').toLowerCase();
     const cat = (category || '').toLowerCase();
     
-    // Category-based icons
-    if (cat.includes('gent') || cat.includes('men')) return '👔';
-    if (cat.includes('ladi') || cat.includes('women')) return '👗';
-    
-    // Item name-based icons
-    if (name.includes('shirt') || name.includes('tshirt') || name.includes('t-shirt')) return '👕';
-    if (name.includes('trouser') || name.includes('pant')) return '👖';
-    if (name.includes('suit')) return '👔';
-    if (name.includes('dress')) return '👗';
-    if (name.includes('skirt')) return '👗';
-    if (name.includes('coat') || name.includes('jacket')) return '🧥';
-    if (name.includes('blanket') || name.includes('bed')) return '🛏️';
-    if (name.includes('curtain')) return '🪟';
-    if (name.includes('carpet') || name.includes('rug')) return '🏺';
-    if (name.includes('towel')) return '🧼';
-    if (name.includes('sheet')) return '🛏️';
-    
-    return '👕'; // Default icon
+    if (name.includes('blanket') || name.includes('bed') || name.includes('sheet')) return BedDouble;
+    if (name.includes('curtain') || name.includes('carpet') || name.includes('rug')) return PanelTop;
+    if (name.includes('towel')) return Droplets;
+    if (cat.includes('gent') || cat.includes('men') || cat.includes('ladi') || cat.includes('women')) return Shirt;
+    return Shirt;
   };
 
   const handleItemClick = (item) => {
@@ -1384,7 +1398,7 @@ Phone: ${customer.phone}
         <div className="header-actions">
           <WorkingDayPicker id="new-order-working-day" />
           <button onClick={handleReset} className="dk-btn dk-btn--secondary dk-btn--md" type="button">
-            🔄 Reset (Ctrl+N)
+            <><AppIcon icon={RotateCcw} size={16} /> Reset (Ctrl+N)</>
           </button>
         </div>
       </div>
@@ -1393,7 +1407,7 @@ Phone: ${customer.phone}
         <div className="order-left-panel">
           <div className="panel-section">
             <h2 className="section-title">
-              <span>👤</span> Customer
+              <AppIcon icon={UserRound} size={18} /> Customer
             </h2>
             {!showNewCustomer ? (
               <div className="customer-selection-modern">
@@ -1403,17 +1417,17 @@ Phone: ${customer.phone}
                       type="button"
                       className={searchByPhone ? 'active' : ''}
                       onClick={() => setSearchByPhone(true)}
-                      title="Search by phone"
+                      aria-pressed={searchByPhone}
                     >
-                      📱
+                      Phone
                     </button>
                     <button
                       type="button"
                       className={!searchByPhone ? 'active' : ''}
                       onClick={() => setSearchByPhone(false)}
-                      title="Search by name"
+                      aria-pressed={!searchByPhone}
                     >
-                      👤
+                      Name
                     </button>
                   </div>
                   <div className="search-input-wrapper">
@@ -1526,11 +1540,11 @@ Phone: ${customer.phone}
                         {customerLoyalty && (
                           <div className="customer-history-compact" style={{ marginTop: 4 }}>
                             <small>
-                              Tokens: {customerLoyalty.current_points || 0} available
-                              {' · '}lifetime {customerLoyalty.lifetime_points || 0}
-                              {' · '}{new Date().getFullYear()}: {customerLoyalty.year_tokens || 0}
-                              {customerLoyalty.next_tier && customerLoyalty.tokens_to_next_tier > 0
-                                ? ` · ${customerLoyalty.tokens_to_next_tier} to ${customerLoyalty.next_tier}`
+                              Loyalty points: {customerLoyalty.current_points || 0} available
+                              {' · '}tier points this year {customerLoyalty.lifetime_points || 0}
+                              {' · '}{customerLoyalty.year_points ?? customerLoyalty.year_tokens ?? 0} points earned this year
+                              {customerLoyalty.next_tier && customerLoyalty.points_to_next_tier > 0
+                                ? ` · ${customerLoyalty.points_to_next_tier} to ${customerLoyalty.next_tier}`
                                 : ''}
                             </small>
                           </div>
@@ -1613,17 +1627,17 @@ Phone: ${customer.phone}
           >
             <div className="items-header-sticky">
               <h2 className="section-title section-title-no-sticky items-panel-title">
-                <span aria-hidden>🧺</span> {items.length > 0 ? 'Items & Services' : 'Services'}
+                <AppIcon icon={WashingMachine} size={19} /> {items.length > 0 ? 'Items & Services' : 'Services'}
               </h2>
               <div className="items-panel-service-row">
                 <label className="items-panel-label">Default service type (for new lines)</label>
                 <div className="delivery-options service-type-options" role="group" aria-label="Service type">
                   {[
-                    { id: 'regular', label: 'Regular', icon: '📦', title: 'Price list rates (default)' },
-                    { id: 'wash_only', label: 'Wash only', icon: '🧴', title: 'Half price' },
-                    { id: 'dry_only', label: 'Dry only', icon: '🌀', title: 'Half price' },
-                    { id: 'press_only', label: 'Press only', icon: '👔', title: 'Half price' },
-                    { id: 'express', label: 'Express', icon: '⚡', title: 'Same-day, double price' }
+                    { id: 'regular', label: 'Regular', icon: Package, title: 'Price list rates (default)' },
+                    { id: 'wash_only', label: 'Wash only', icon: Droplets, title: 'Half price' },
+                    { id: 'dry_only', label: 'Dry only', icon: Wind, title: 'Half price' },
+                    { id: 'press_only', label: 'Press only', icon: Shirt, title: 'Half price' },
+                    { id: 'express', label: 'Express', icon: Zap, title: 'Same-day, double price' }
                   ].map(({ id, label, icon, title }) => (
                     <button
                       key={id}
@@ -1636,7 +1650,7 @@ Phone: ${customer.phone}
                       title={title}
                       aria-pressed={selectedServiceType === id}
                     >
-                      <span aria-hidden>{icon}</span>
+                      <AppIcon icon={icon} size={17} />
                       <span>{label}</span>
                     </button>
                   ))}
@@ -1664,7 +1678,7 @@ Phone: ${customer.phone}
                     onClick={() => { setItemSearchTerm(''); itemSearchInputRef.current?.focus(); }}
                     aria-label="Clear search"
                   >
-                    ✕
+                    <AppIcon icon={X} size={16} />
                   </button>
                 )}
               </div>
@@ -1688,7 +1702,7 @@ Phone: ${customer.phone}
                         onClick={() => handleServiceClick(r.data)}
                         title={r.data.name}
                       >
-                        {getServiceIcon(r.data.name)} <span>{r.data.name.length > 20 ? r.data.name.slice(0, 18) + '…' : r.data.name}</span>
+                        <AppIcon icon={getServiceIcon(r.data.name)} size={17} /> <span>{r.data.name.length > 20 ? r.data.name.slice(0, 18) + '…' : r.data.name}</span>
                       </button>
                     ) : (
                       <button
@@ -1698,7 +1712,7 @@ Phone: ${customer.phone}
                         onClick={() => handleItemClick(r.data)}
                         title={r.data.name}
                       >
-                        {getItemIcon(r.data.name, r.data.category)} <span>{r.data.name.length > 20 ? r.data.name.slice(0, 18) + '…' : r.data.name}</span>
+                        <AppIcon icon={getItemIcon(r.data.name, r.data.category)} size={17} /> <span>{r.data.name.length > 20 ? r.data.name.slice(0, 18) + '…' : r.data.name}</span>
                       </button>
                     )
                   ))}
@@ -1710,7 +1724,7 @@ Phone: ${customer.phone}
               <>
                 <div className="items-section">
                   <h3 className="items-list-subtitle">
-                    <span aria-hidden>📋</span> Items{itemSearchTerm.trim() ? ` · ${filteredItems.length} match` : ''}
+                    <AppIcon icon={ClipboardList} size={17} /> Items{itemSearchTerm.trim() ? ` · ${filteredItems.length} match` : ''}
                   </h3>
                   <ul className="items-services-list" aria-label="Items from price list">
                     {filteredItems.length === 0 ? (
@@ -1730,7 +1744,7 @@ Phone: ${customer.phone}
                             tabIndex={0}
                             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleItemClick(item); } }}
                           >
-                            <span className="list-row-icon" aria-hidden>{getItemIcon(item.name, item.category)}</span>
+                            <span className="list-row-icon"><AppIcon icon={getItemIcon(item.name, item.category)} size={17} /></span>
                             <span className="list-row-name">{item.name}{item.category ? ` · ${String(item.category).toLowerCase()}` : ''}</span>
                             <span className="list-row-price">TSh {parseFloat(item.price || item.base_price || 0).toLocaleString()}</span>
                             {itemCount > 0 && <span className="list-row-qty">{itemCount}</span>}
@@ -1744,7 +1758,7 @@ Phone: ${customer.phone}
                 {services.length > 0 && (
                   <div className="items-section items-section-services">
                     <h3 className="items-list-subtitle">
-                      <span aria-hidden>🧺</span> Services{itemSearchTerm.trim() ? ` · ${filteredServices.length} match` : ''}
+                      <AppIcon icon={WashingMachine} size={17} /> Services{itemSearchTerm.trim() ? ` · ${filteredServices.length} match` : ''}
                     </h3>
                     <ul className="items-services-list" aria-label="Services">
                       {filteredServices.length === 0 ? (
@@ -1763,7 +1777,7 @@ Phone: ${customer.phone}
                               tabIndex={0}
                               onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleServiceClick(service); } }}
                             >
-                              <span className="list-row-icon" aria-hidden>{getServiceIcon(service.name)}</span>
+                              <span className="list-row-icon"><AppIcon icon={getServiceIcon(service.name)} size={17} /></span>
                               <span className="list-row-name">{service.name}{extra ? ` · ${extra}` : ''}</span>
                               <span className="list-row-price">TSh {service.base_price.toLocaleString()}</span>
                               {itemCount > 0 && <span className="list-row-qty">{itemCount}</span>}
@@ -1777,7 +1791,7 @@ Phone: ${customer.phone}
               </>
             ) : (
               <>
-              <h3 className="items-list-subtitle"><span aria-hidden>🧺</span> Services{itemSearchTerm.trim() ? ` · ${filteredServices.length} match` : ''}</h3>
+              <h3 className="items-list-subtitle"><AppIcon icon={WashingMachine} size={17} /> Services{itemSearchTerm.trim() ? ` · ${filteredServices.length} match` : ''}</h3>
               <ul className="items-services-list" aria-label="Services">
                 {filteredServices.length === 0 ? (
                   <li className="items-search-empty-row">
@@ -1797,7 +1811,7 @@ Phone: ${customer.phone}
                         tabIndex={0}
                         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleServiceClick(service); } }}
                       >
-                        <span className="list-row-icon" aria-hidden>{getServiceIcon(service.name)}</span>
+                        <span className="list-row-icon"><AppIcon icon={getServiceIcon(service.name)} size={17} /></span>
                         <span className="list-row-name">{service.name}{extra ? ` · ${extra}` : ''}</span>
                         <span className="list-row-price">TSh {service.base_price.toLocaleString()}</span>
                         {itemCount > 0 && <span className="list-row-qty">{itemCount}</span>}
@@ -1843,7 +1857,7 @@ Phone: ${customer.phone}
                             )}
                             {item.delivery_type !== 'standard' && (
                               <span className="express-badge-small">
-                                {item.delivery_type === 'same_day' ? '⚡' : '🚀'}
+                                <AppIcon icon={item.delivery_type === 'same_day' ? Zap : Clock3} size={15} />
                               </span>
                             )}
                           </div>
@@ -1966,7 +1980,7 @@ Phone: ${customer.phone}
                     )}
                     {loyaltyDiscount > 0 && (
                       <div className="total-line">
-                        <span>Tokens ({tshToTokens(loyaltyDiscount)}):</span>
+                        <span>Loyalty points ({tshToPoints(loyaltyDiscount)}):</span>
                         <span>- TSh {loyaltyDiscount.toLocaleString()}</span>
                       </div>
                     )}
@@ -2002,14 +2016,14 @@ Phone: ${customer.phone}
 
                     {/* Coupon (Task 4) */}
                     <div className="form-group-modern">
-                      <label>Coupon Code</label>
+                      <label>Promotion coupon code</label>
                       <div className="coupon-apply-row">
                         <input
                           type="text"
                           value={couponCodeInput}
                           onChange={(e) => setCouponCodeInput(e.target.value.toUpperCase())}
                           placeholder="Enter coupon code"
-                          disabled={validatingCoupon}
+                          disabled={validatingCoupon || Boolean(appliedCoupon)}
                         />
                         {appliedCoupon ? (
                           <button type="button" className="btn-secondary" onClick={clearCoupon}>Remove</button>
@@ -2021,27 +2035,30 @@ Phone: ${customer.phone}
                       </div>
                       {appliedCoupon && (
                         <div style={{ fontSize: '13px', color: 'var(--success-color)', marginTop: 4 }}>
-                          ✅ Coupon {appliedCoupon.coupon?.code || appliedCoupon.code} applied — TSh {Number(appliedCoupon.discount_amount || 0).toLocaleString()} off
+                          <AppIcon icon={Check} size={15} /> Coupon {appliedCoupon.coupon?.code || appliedCoupon.code} applied — TSh {Number(appliedCoupon.discount_amount || 0).toLocaleString()} off
                         </div>
                       )}
                       {couponError && (
-                        <div style={{ fontSize: '13px', color: 'var(--danger-color)', marginTop: 4 }}>⚠️ {couponError}</div>
+                        <div style={{ fontSize: '13px', color: 'var(--danger-color)', marginTop: 4 }}><AppIcon icon={TriangleAlert} size={15} /> {couponError}</div>
                       )}
+                      <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: 4 }}>
+                        Coupon codes are promotions; loyalty points are a separate customer balance. Both discounts are capped at the receipt subtotal.
+                      </div>
                     </div>
 
                     {selectedCustomer && (
                       <div className="form-group-modern">
                         <label>
-                          Token redeem
+                          Redeem loyalty points
                           {customerLoyalty
-                            ? ` (${customerLoyalty.current_points || 0} tokens · ${customerLoyalty.tier || 'Bronze'})`
+                            ? ` (${customerLoyalty.current_points || 0} points · ${customerLoyalty.tier || 'Bronze'})`
                             : ''}
                         </label>
                         <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: 6 }}>
-                          1 token = TSh {TOKEN_VALUE_TSH.toLocaleString()}
-                          {customerLoyalty?.resets_on ? ` · tokens reset to 0 on ${customerLoyalty.resets_on}` : ''}
+                          1 point = TSh {POINT_VALUE_TSH.toLocaleString()}
+                          {customerLoyalty?.resets_on ? ` · available points and tier progress reset on ${customerLoyalty.resets_on}` : ''}
                           {customerLoyalty
-                            ? ` · covers up to TSh ${((customerLoyalty.current_points || 0) * TOKEN_VALUE_TSH).toLocaleString()}`
+                            ? ` · covers up to TSh ${((customerLoyalty.current_points || 0) * POINT_VALUE_TSH).toLocaleString()}`
                             : ''}
                         </div>
                         {customerLoyalty?.soft_perks?.length > 0 && (
@@ -2052,9 +2069,9 @@ Phone: ${customer.phone}
                         {appliedRedeem ? (
                           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                             <div style={{ fontSize: '13px', color: 'var(--success-color)', flex: 1 }}>
-                              ✅ {redeemPurposeInfo(appliedRedeem.purpose).label}
+                              <AppIcon icon={Check} size={15} /> {redeemPurposeInfo(appliedRedeem.purpose).label}
                               {appliedRedeem.note ? ` — ${appliedRedeem.note}` : ''}: TSh {redeemValueTsh.toLocaleString()} =
-                              {' '}{tshToTokens(redeemValueTsh)} token{tshToTokens(redeemValueTsh) === 1 ? '' : 's'}
+                              {' '}{tshToPoints(redeemValueTsh)} point{tshToPoints(redeemValueTsh) === 1 ? '' : 's'}
                               {redeemPurposeInfo(appliedRedeem.purpose).onReceipt
                                 ? ' (receipt discounted)'
                                 : ' (cost waived, receipt unchanged)'}
@@ -2115,15 +2132,15 @@ Phone: ${customer.phone}
                                 }}
                               >
                                 {redeemCheck.ok
-                                  ? `Needs ${redeemCheck.tokensNeeded} token${redeemCheck.tokensNeeded === 1 ? '' : 's'} — customer has ${redeemCheck.available} ✔ (${redeemCheck.available - redeemCheck.tokensNeeded} left)`
-                                  : `⚠️ ${redeemCheck.error}`}
+                                  ? `Needs ${redeemCheck.pointsNeeded} point${redeemCheck.pointsNeeded === 1 ? '' : 's'} — customer has ${redeemCheck.available} (${redeemCheck.available - redeemCheck.pointsNeeded} left)`
+                                  : redeemCheck.error}
                               </div>
                             )}
                           </>
                         )}
                         {loyaltyError && (
                           <div style={{ fontSize: '13px', color: 'var(--danger-color)', marginTop: 4 }}>
-                            ⚠️ {loyaltyError}
+                            <AppIcon icon={TriangleAlert} size={15} /> {loyaltyError}
                           </div>
                         )}
                       </div>
@@ -2137,7 +2154,7 @@ Phone: ${customer.phone}
                           className={`payment-status-btn ${orderData.payment_status === 'not_paid' ? 'active' : ''}`}
                           onClick={() => setOrderData({ ...orderData, payment_status: 'not_paid', paid_amount: '0' })}
                         >
-                          💳 NOT PAID
+                          <AppIcon icon={CreditCard} size={16} /> NOT PAID
                           <small>(Pay on Delivery)</small>
                         </button>
                         <button
@@ -2145,7 +2162,7 @@ Phone: ${customer.phone}
                           className={`payment-status-btn ${orderData.payment_status === 'advance' ? 'active' : ''}`}
                           onClick={() => setOrderData({ ...orderData, payment_status: 'advance', paid_amount: '' })}
                         >
-                          💰 ADVANCE
+                          <AppIcon icon={Banknote} size={16} /> ADVANCE
                           <small>(Partial Payment)</small>
                         </button>
                         <button
@@ -2153,7 +2170,7 @@ Phone: ${customer.phone}
                           className={`payment-status-btn ${orderData.payment_status === 'paid_full' ? 'active' : ''}`}
                           onClick={() => setOrderData({ ...orderData, payment_status: 'paid_full', paid_amount: payableTotal.toFixed(2) })}
                         >
-                          ✅ PAID FULL
+                          <AppIcon icon={Check} size={16} /> PAID FULL
                           <small>(Fully Paid)</small>
                         </button>
                       </div>
@@ -2191,7 +2208,8 @@ Phone: ${customer.phone}
                               className={`payment-method-btn ${orderData.payment_method === method ? 'active' : ''}`}
                               onClick={() => setOrderData({ ...orderData, payment_method: method })}
                             >
-                              {method === 'cash' ? '💵 Cash' : method === 'card' ? '💳 Card' : method === 'mobile_money' ? '📱 Mobile Money' : '🏦 Bank Transfer'}
+                              <AppIcon icon={method === 'cash' ? Banknote : method === 'card' ? CreditCard : method === 'mobile_money' ? Smartphone : Landmark} size={16} />
+                              {method === 'cash' ? 'Cash' : method === 'card' ? 'Card' : method === 'mobile_money' ? 'Mobile Money' : 'Bank Transfer'}
                             </button>
                           ))}
                         </div>
@@ -2250,14 +2268,14 @@ Phone: ${customer.phone}
                     onClick={handleSubmitOrder}
                     disabled={!selectedCustomer || orderItems.length === 0 || loading}
                   >
-                    {loading ? '⏳ Processing...' : '✅ Complete Order & Print Receipt'}
+                    {loading ? <><AppIcon icon={LoaderCircle} size={17} className="app-icon--spin" /> Processing...</> : <><AppIcon icon={Check} size={17} /> Complete Order & Print Receipt</>}
                   </button>
                 </div>
               </>
             ) : (
               <div className="empty-order-state">
-                <div className="empty-icon">🛒</div>
-                <p>Click service icons to add items</p>
+                <div className="empty-icon"><AppIcon icon={ShoppingCart} size={32} /></div>
+                <p>Select a service to add it to the order</p>
                 <small>Items will be added to cart automatically</small>
               </div>
             )}
@@ -2278,7 +2296,7 @@ Phone: ${customer.phone}
               <p><strong>Total:</strong> TSh {payableTotal.toLocaleString()}</p>
               {appliedRedeem && redeemValueTsh > 0 && (
                 <p>
-                  <strong>Tokens:</strong> {tshToTokens(redeemValueTsh)} used — {redeemPurposeInfo(appliedRedeem.purpose).label}
+                  <strong>Loyalty points:</strong> {tshToPoints(redeemValueTsh)} used — {redeemPurposeInfo(appliedRedeem.purpose).label}
                   {appliedRedeem.note ? ` (${appliedRedeem.note})` : ''} · TSh {redeemValueTsh.toLocaleString()}
                 </p>
               )}
@@ -2287,7 +2305,7 @@ Phone: ${customer.phone}
             <div className="confirm-order-actions">
               <button type="button" className="btn-secondary" onClick={() => setShowConfirmOrderModal(false)}>Cancel</button>
               <button type="button" className="btn-primary btn-large" onClick={handleConfirmOrderSubmit} disabled={loading}>
-                {loading ? '⏳ Processing...' : 'Confirm & complete'}
+                {loading ? <><AppIcon icon={LoaderCircle} size={17} className="app-icon--spin" /> Processing...</> : 'Confirm & complete'}
               </button>
             </div>
           </div>

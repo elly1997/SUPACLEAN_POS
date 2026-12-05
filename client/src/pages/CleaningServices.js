@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { ChartNoAxesCombined, ClipboardList, FileText, ReceiptText, UsersRound } from 'lucide-react';
 import {
   getCleaningCustomers,
   createCleaningCustomer,
@@ -14,6 +15,7 @@ import {
 } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import './CleaningServices.css';
 
 const BUSINESS_INFO = {
@@ -722,32 +724,32 @@ const CleaningServices = () => {
           </div>
           <div className="cs-actions">
             <button type="button" className="cs-action-card" onClick={() => setMode('customers')}>
-              <span className="cs-action-icon">👥</span>
+              <span className="cs-action-icon"><AppIcon icon={UsersRound} size={26} /></span>
               <span className="cs-action-label">Customers</span>
               <span className="cs-action-desc">Add and manage cleaning-service customers (separate from laundry customers).</span>
             </button>
             <button type="button" className="cs-action-card" onClick={() => { setDocType('quotation'); setForm((f) => ({ ...f, document_type: 'quotation', cleaning_customer_id: '', items: f.items.length ? f.items : [defaultLineItem()] })); setMode('create'); }}>
-              <span className="cs-action-icon">📄</span>
+              <span className="cs-action-icon"><AppIcon icon={FileText} size={26} /></span>
               <span className="cs-action-label">New Quotation</span>
               <span className="cs-action-desc">Create a quotation with service type, description and amount. Print and send.</span>
             </button>
             <button type="button" className="cs-action-card" onClick={() => { setDocType('invoice'); setForm((f) => ({ ...f, document_type: 'invoice', cleaning_customer_id: '', items: f.items.length ? f.items : [defaultLineItem()] })); setMode('create'); }}>
-              <span className="cs-action-icon">🧾</span>
+              <span className="cs-action-icon"><AppIcon icon={ReceiptText} size={26} /></span>
               <span className="cs-action-label">New Invoice</span>
               <span className="cs-action-desc">Create an invoice. Due date is 30 days from document date. Record payments when received.</span>
             </button>
             <button type="button" className="cs-action-card" onClick={() => setMode('list')}>
-              <span className="cs-action-icon">📋</span>
+              <span className="cs-action-icon"><AppIcon icon={ClipboardList} size={26} /></span>
               <span className="cs-action-label">Documents</span>
               <span className="cs-action-desc">List quotations and invoices. Print or receive payment for invoices.</span>
             </button>
             <button type="button" className="cs-action-card" onClick={() => setMode('expenses')}>
-              <span className="cs-action-icon">📝</span>
+              <span className="cs-action-icon"><AppIcon icon={ReceiptText} size={26} /></span>
               <span className="cs-action-label">Expenses</span>
               <span className="cs-action-desc">Record cleaning expenses: rugs, soap, equipment, tools.</span>
             </button>
             <button type="button" className="cs-action-card" onClick={() => setMode('summary')}>
-              <span className="cs-action-icon">💰</span>
+              <span className="cs-action-icon"><AppIcon icon={ChartNoAxesCombined} size={26} /></span>
               <span className="cs-action-label">Financial summary</span>
               <span className="cs-action-desc">Total income (payments), expenses and balance for cleaning services.</span>
             </button>

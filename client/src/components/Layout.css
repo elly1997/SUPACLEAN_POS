@@ -29,9 +29,7 @@
   top: 0;
   height: 100vh;
   width: 280px;
-  background: rgba(248, 248, 248, 0.8);
-  backdrop-filter: blur(30px) saturate(180%);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  background: var(--bg-secondary);
   color: var(--text-primary);
   transition: var(--transition-spring);
   z-index: 1000;
@@ -90,7 +88,7 @@
 }
 
 [data-theme="dark"] .sidebar {
-  background: rgba(28, 28, 30, 0.8);
+  background: var(--bg-secondary);
   border-right: 0.5px solid rgba(255, 255, 255, 0.1);
 }
 
@@ -189,10 +187,12 @@
 }
 
 .nav-icon {
-  font-size: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin-right: 12px;
   width: 24px;
-  text-align: center;
+  color: currentColor;
 }
 
 .nav-label {
@@ -258,8 +258,9 @@
 }
 
 .icon-switch__glyph {
-  font-size: 18px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Legacy class kept for any leftover markup */
@@ -311,10 +312,10 @@
   width: 100%;
   padding: 10px;
   margin-top: 0;
-  background: rgba(239, 68, 68, 0.1);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-  border-radius: 12px;
-  color: #ef4444;
+  background: var(--danger-light);
+  border: 1px solid var(--danger-light);
+  border-radius: var(--radius-md);
+  color: var(--danger-color);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -326,8 +327,8 @@
 }
 
 .logout-button:hover {
-  background: rgba(239, 68, 68, 0.2);
-  border-color: #ef4444;
+  background: var(--danger-light);
+  border-color: var(--danger-color);
 }
 
 .business-info {
@@ -460,6 +461,10 @@
 
   .content-wrapper {
     padding: 20px 16px 40px;
+  }
+
+  .main-content:has(.admin-inbox) .content-wrapper {
+    padding-top: 16px;
   }
 }
 
@@ -596,9 +601,11 @@
   .mobile-tab {
     flex: 1;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 12px 4px;
+    gap: 2px;
+    padding: 6px 4px;
     border: none;
     background: none;
     color: var(--text-secondary);
@@ -607,6 +614,17 @@
     cursor: pointer;
     border-radius: 0;
     min-height: 48px;
+  }
+
+  .mobile-tab__icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 18px;
+  }
+
+  .mobile-tab__label {
+    line-height: 14px;
   }
 
   .mobile-tab.active {

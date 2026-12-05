@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   createPayrollEmployee,
   getMonthlyPayroll,
@@ -14,6 +15,7 @@ import {
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import useHorizontalScrollRegion from '../hooks/useHorizontalScrollRegion';
+import AppIcon from '../components/AppIcon';
 import './Payroll.css';
 
 const monthNow = () => {
@@ -928,6 +930,9 @@ const Payroll = () => {
               <input type="number" min="0" max="100" step="0.01" placeholder="NSSF employer %" value={employeeForm.nssf_employer_rate} onChange={(e) => setEmployeeForm({ ...employeeForm, nssf_employer_rate: e.target.value })} inputMode="decimal" />
               <label><input type="checkbox" checked={employeeForm.paye_enabled} onMouseDown={stopDragBubbling} onClick={stopDragBubbling} onChange={(e) => setEmployeeForm({ ...employeeForm, paye_enabled: e.target.checked })} /> PAYE</label>
             </div>
+            <div className="payroll-form-footer">
+              <button type="submit" className="payroll-action-btn payroll-submit-btn">Add Employee</button>
+            </div>
           </form>
         </div>
       )}
@@ -1088,7 +1093,7 @@ const Payroll = () => {
                 onClick={() => scrollVerificationX(-320)}
                 title="Scroll left"
               >
-                ◀ Left
+                <><AppIcon icon={ChevronLeft} size={15} /> Left</>
               </button>
               <button
                 type="button"
@@ -1096,7 +1101,7 @@ const Payroll = () => {
                 onClick={() => scrollVerificationX(320)}
                 title="Scroll right"
               >
-                Right ▶
+                Right <AppIcon icon={ChevronRight} size={15} />
               </button>
               {periodStatus === 'closed' ? (
                 <button type="button" className="btn-secondary" onClick={reopenPayroll} disabled={reopening || loading}>

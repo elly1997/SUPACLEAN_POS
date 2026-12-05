@@ -209,13 +209,13 @@
 }
 
 .branch-badge.collection {
-  background: linear-gradient(135deg, #e3f2fd, #bbdefb);
-  color: #1565c0;
+  background: var(--info-light);
+  color: var(--info-color);
 }
 
 .branch-badge.workshop {
-  background: linear-gradient(135deg, #f3e5f5, #e1bee7);
-  color: #7b1fa2;
+  background: var(--primary-light);
+  color: var(--primary-color);
 }
 
 .branch-actions-inline {
@@ -436,32 +436,32 @@
 }
 
 .role-badge.admin {
-  background: linear-gradient(135deg, #fff3e0, #ffe0b2);
-  color: #e65100;
+  background: var(--warning-light);
+  color: var(--warning-color);
 }
 
 .role-badge.manager {
-  background: linear-gradient(135deg, #e8f5e9, #c8e6c9);
-  color: #2e7d32;
+  background: var(--success-light);
+  color: var(--success-color);
 }
 
 .role-badge.cashier {
-  background: linear-gradient(135deg, #e3f2fd, #bbdefb);
-  color: #1565c0;
+  background: var(--info-light);
+  color: var(--info-color);
 }
 
 .role-badge.processor {
-  background: linear-gradient(135deg, #f3e5f5, #e1bee7);
-  color: #6a1b9a;
+  background: var(--primary-light);
+  color: var(--primary-color);
 }
 
 .status-active {
-  color: #4caf50;
+  color: var(--success-color);
   font-weight: 600;
 }
 
 .status-inactive {
-  color: #f44336;
+  color: var(--danger-color);
   font-weight: 600;
 }
 
@@ -491,15 +491,15 @@
 
 .btn-delete-small {
   background: transparent;
-  color: #f44336;
-  border-color: #f44336;
+  color: var(--danger-color);
+  border-color: var(--danger-color);
 }
 
 .btn-delete-small:hover {
-  background: #f44336;
+  background: var(--danger-color);
   color: white;
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(244, 67, 54, 0.3);
+  box-shadow: 0 2px 6px var(--danger-light);
 }
 
 /* Modern Modal Design */

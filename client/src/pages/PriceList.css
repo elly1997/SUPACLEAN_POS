@@ -506,15 +506,15 @@
 }
 
 .status-badge.active {
-  background: linear-gradient(135deg, rgba(76, 175, 80, 0.2), rgba(76, 175, 80, 0.1));
-  color: #4caf50;
-  border: 1px solid rgba(76, 175, 80, 0.3);
+  background: var(--success-light);
+  color: var(--success-color);
+  border: 1px solid var(--success-color);
 }
 
 .status-badge.inactive {
-  background: linear-gradient(135deg, rgba(244, 67, 54, 0.2), rgba(244, 67, 54, 0.1));
-  color: #f44336;
-  border: 1px solid rgba(244, 67, 54, 0.3);
+  background: var(--danger-light);
+  color: var(--danger-color);
+  border: 1px solid var(--danger-color);
 }
 
 .action-buttons {
@@ -856,6 +856,25 @@
 }
 
 @media (max-width: 767px) {
+  .price-list-page .tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .price-list-page .tabs .tab-btn {
+    width: 100%;
+    min-width: 0;
+    padding: 12px 8px;
+    line-height: 1.25;
+  }
+
+  .price-list-page .tabs .tab-btn:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    width: calc(50% - 4px);
+    justify-self: center;
+  }
+
   .services-list {
     grid-template-columns: 1fr;
     gap: 16px;

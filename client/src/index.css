@@ -9,22 +9,18 @@ html {
 }
 
 body {
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text',
-    'Helvetica Neue', 'Segoe UI', 'Roboto', sans-serif;
+  font-family: Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
   font-size: 14px;
   font-weight: 400;
-  letter-spacing: -0.01em;
-  line-height: 1.4;
+  letter-spacing: 0;
+  line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background: var(--bg-primary);
-  background-image: 
-    radial-gradient(circle at 20% 50%, rgba(0, 122, 255, 0.03) 0%, transparent 50%),
-    radial-gradient(circle at 80% 80%, rgba(52, 199, 89, 0.03) 0%, transparent 50%);
   min-height: 100%;
   height: 100%;
   color: var(--text-primary);
-  transition: background 0.3s ease, color 0.3s ease;
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
 
 /* Visible focus ring for keyboard users (accessibility) */
@@ -65,105 +61,117 @@ code {
 
 :root,
 [data-theme="light"] {
-  /* iOS-style system colors */
-  --primary-color: #007AFF;
-  --primary-hover: #0051D5;
-  --primary-light: rgba(0, 122, 255, 0.1);
-  --secondary-color: #5856D6;
-  --accent-color: #FF9500;
-  --success-color: #34C759;
-  --success-hover: #30D158;
-  --success-light: rgba(52, 199, 89, 0.1);
-  --danger-color: #FF3B30;
-  --danger-hover: #FF2D55;
-  --danger-light: rgba(255, 59, 48, 0.1);
-  --warning-color: #FF9500;
-  --warning-light: rgba(255, 149, 0, 0.1);
-  --info-color: #5AC8FA;
-  --info-light: rgba(90, 200, 250, 0.1);
-  
-  /* Text colors - iOS style */
-  --text-primary: #000000;
-  --text-secondary: #3C3C43;
-  --text-muted: #8E8E93;
+  --primary-color: #0B6B68;
+  --primary-hover: #085653;
+  --primary-light: rgba(11, 107, 104, 0.1);
+  --secondary-color: #294A59;
+  --accent-color: #B87345;
+  --success-color: #36795D;
+  --success-hover: #2C674F;
+  --success-light: rgba(54, 121, 93, 0.1);
+  --danger-color: #B74D4A;
+  --danger-hover: #9F3F3C;
+  --danger-light: rgba(183, 77, 74, 0.1);
+  --warning-color: #A96C27;
+  --warning-light: rgba(169, 108, 39, 0.1);
+  --info-color: #3C7584;
+  --info-light: rgba(60, 117, 132, 0.1);
+  --focus-ring-color: rgba(11, 107, 104, 0.18);
+  --primary-shadow: rgba(11, 107, 104, 0.2);
+
+  --text-primary: #1D2B2A;
+  --text-secondary: #53625F;
+  --text-muted: #75827F;
   --text-light: #FFFFFF;
-  
-  /* Background colors - iOS style */
-  --bg-primary: #F2F2F7;
+
+  --bg-primary: #F3F6F5;
   --bg-secondary: #FFFFFF;
-  --bg-tertiary: #E5E5EA;
-  --bg-hover: #F2F2F7;
-  --bg-gradient: linear-gradient(135deg, #F2F2F7 0%, #FFFFFF 100%);
-  
-  /* Border colors - iOS style */
-  --border-color: rgba(60, 60, 67, 0.12);
-  --border-light: rgba(60, 60, 67, 0.08);
-  
-  /* Shadows - iOS style subtle elevation */
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.08);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.06), 0 2px 4px rgba(0, 0, 0, 0.1);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(0, 0, 0, 0.12);
-  --shadow-xl: 0 12px 32px rgba(0, 0, 0, 0.1), 0 4px 8px rgba(0, 0, 0, 0.15);
-  --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.08);
+  --bg-tertiary: #E8EFEC;
+  --bg-hover: #EDF3F1;
+  --bg-gradient: linear-gradient(135deg, #F3F6F5 0%, #FFFFFF 100%);
+
+  --border-color: #DCE5E1;
+  --border-light: #E8EEEB;
+
+  --shadow-sm: 0 1px 3px rgba(24, 49, 45, 0.07);
+  --shadow-md: 0 3px 10px rgba(24, 49, 45, 0.09);
+  --shadow-lg: 0 8px 20px rgba(24, 49, 45, 0.1);
+  --shadow-xl: 0 14px 30px rgba(24, 49, 45, 0.12);
+  --shadow-soft: 0 1px 3px rgba(24, 49, 45, 0.07);
 }
 
 [data-theme="dark"] {
-  /* iOS Dark Mode system colors */
-  --primary-color: #0A84FF;
-  --primary-hover: #409CFF;
-  --primary-light: rgba(10, 132, 255, 0.15);
-  --secondary-color: #5E5CE6;
-  --accent-color: #FF9F0A;
-  --success-color: #32D74B;
-  --success-hover: #30D158;
-  --success-light: rgba(50, 215, 75, 0.15);
-  --danger-color: #FF453A;
-  --danger-hover: #FF6961;
-  --danger-light: rgba(255, 69, 58, 0.15);
-  --warning-color: #FF9F0A;
-  --warning-light: rgba(255, 159, 10, 0.15);
-  --info-color: #64D2FF;
-  --info-light: rgba(100, 210, 255, 0.15);
-  
-  /* Text colors - iOS Dark */
-  --text-primary: #FFFFFF;
-  --text-secondary: #EBEBF5;
-  --text-muted: #8E8E93;
+  --primary-color: #69B8B0;
+  --primary-hover: #83C9C1;
+  --primary-light: rgba(105, 184, 176, 0.15);
+  --secondary-color: #AFC7C6;
+  --accent-color: #D19A70;
+  --success-color: #69B58A;
+  --success-hover: #7CC99C;
+  --success-light: rgba(105, 181, 138, 0.15);
+  --danger-color: #E28078;
+  --danger-hover: #EA958D;
+  --danger-light: rgba(226, 128, 120, 0.15);
+  --warning-color: #D7A45C;
+  --warning-light: rgba(215, 164, 92, 0.15);
+  --info-color: #80B9C4;
+  --info-light: rgba(128, 185, 196, 0.15);
+  --focus-ring-color: rgba(105, 184, 176, 0.24);
+  --primary-shadow: rgba(105, 184, 176, 0.2);
+
+  --text-primary: #F1F6F4;
+  --text-secondary: #C1CECA;
+  --text-muted: #94A39E;
   --text-light: #FFFFFF;
-  
-  /* Background colors - iOS Dark */
-  --bg-primary: #000000;
-  --bg-secondary: #1C1C1E;
-  --bg-tertiary: #2C2C2E;
-  --bg-hover: #3A3A3C;
-  --bg-gradient: linear-gradient(135deg, #000000 0%, #1C1C1E 100%);
-  
-  /* Border colors - iOS Dark */
-  --border-color: rgba(255, 255, 255, 0.1);
-  --border-light: rgba(255, 255, 255, 0.08);
-  
-  /* Shadows - iOS Dark */
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5), 0 2px 4px rgba(0, 0, 0, 0.6);
-  --shadow-xl: 0 12px 32px rgba(0, 0, 0, 0.6), 0 4px 8px rgba(0, 0, 0, 0.7);
-  --shadow-soft: 0 2px 8px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  --bg-primary: #111A18;
+  --bg-secondary: #192321;
+  --bg-tertiary: #24312D;
+  --bg-hover: #293833;
+  --bg-gradient: linear-gradient(135deg, #111A18 0%, #192321 100%);
+
+  --border-color: rgba(214, 231, 223, 0.13);
+  --border-light: rgba(214, 231, 223, 0.08);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.18);
+  --shadow-md: 0 3px 10px rgba(0, 0, 0, 0.22);
+  --shadow-lg: 0 8px 20px rgba(0, 0, 0, 0.25);
+  --shadow-xl: 0 14px 30px rgba(0, 0, 0, 0.3);
+  --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.18);
 }
 
 :root {
-  /* Border radius - iOS standard */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
   --radius-full: 9999px;
-  
-  /* Transitions - iOS spring physics */
-  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-spring: all 0.4s cubic-bezier(0.36, 0.66, 0.04, 1);
-  --transition-bounce: all 0.5s cubic-bezier(0.68, -0.55, 0.265, 1.55);
-  --transition-fast: all 0.15s ease;
-  --transition-slow: all 0.5s ease;
+  --transition: all 0.18s ease;
+  --transition-spring: all 0.18s ease;
+  --transition-bounce: all 0.18s ease;
+  --transition-fast: all 0.14s ease;
+  --transition-slow: all 0.24s ease;
+}
+
+.app-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  vertical-align: -0.16em;
+}
+
+.app-icon--spin {
+  animation: app-icon-spin 1s linear infinite;
+}
+
+@keyframes app-icon-spin {
+  to { transform: rotate(360deg); }
+}
+
+button:has(> .app-icon) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
 button {
@@ -173,7 +181,7 @@ button {
   font-family: inherit;
   transition: var(--transition-spring);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 button:active {
@@ -183,7 +191,7 @@ button:active {
 
 h1, h2, h3, h4, h5, h6 {
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 button:disabled {
@@ -257,7 +265,7 @@ button[type="submit"].btn-large {
   color: #ffffff;
   border: none;
   box-shadow:
-    0 2px 8px rgba(0, 122, 255, 0.3),
+    0 1px 3px var(--primary-shadow),
     0 1px 2px rgba(0, 0, 0, 0.1);
 }
 
@@ -265,20 +273,20 @@ button[type="submit"].btn-large {
   background: var(--primary-hover);
   transform: translateY(-1px);
   box-shadow:
-    0 4px 12px rgba(0, 122, 255, 0.4),
+    0 3px 8px var(--primary-shadow),
     0 2px 4px rgba(0, 0, 0, 0.15);
 }
 
 .btn-primary:active:not(:disabled) {
   transform: scale(0.97);
   box-shadow:
-    0 1px 4px rgba(0, 122, 255, 0.2),
+    0 1px 3px var(--primary-shadow),
     0 1px 1px rgba(0, 0, 0, 0.05);
 }
 
 [data-theme="dark"] .btn-primary {
   box-shadow:
-    0 2px 8px rgba(10, 132, 255, 0.4),
+    0 1px 3px var(--primary-shadow),
     0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
@@ -387,20 +395,20 @@ html {
   scroll-behavior: smooth;
 }
 
-/* iOS-style focus */
+/* Use the brand accent for visible keyboard and input focus. */
 input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--primary-color);
   background: var(--bg-primary);
   outline: none;
-  box-shadow: 0 0 0 4px rgba(0, 122, 255, 0.1);
+  box-shadow: 0 0 0 3px var(--focus-ring-color);
 }
 
 [data-theme="dark"] input:focus,
 [data-theme="dark"] select:focus,
 [data-theme="dark"] textarea:focus {
-  box-shadow: 0 0 0 4px rgba(10, 132, 255, 0.2);
+  box-shadow: 0 0 0 3px var(--focus-ring-color);
 }
 
 /* Toast notification styles */
@@ -530,25 +538,25 @@ textarea:focus {
 :root,
 [data-theme="light"] {
   /* Order status colors — consistent across all pages */
-  --status-pending: #f59e0b;
-  --status-pending-bg: rgba(245, 158, 11, 0.1);
-  --status-processing: #3b82f6;
-  --status-processing-bg: rgba(59, 130, 246, 0.1);
-  --status-ready: #10b981;
-  --status-ready-bg: rgba(16, 185, 129, 0.1);
-  --status-collected: #6b7280;
-  --status-collected-bg: rgba(107, 114, 128, 0.1);
-  --status-overdue: #ef4444;
-  --status-overdue-bg: rgba(239, 68, 68, 0.12);
-  --status-voided: #9ca3af;
-  --status-voided-bg: rgba(156, 163, 175, 0.1);
+  --status-pending: var(--warning-color);
+  --status-pending-bg: var(--warning-light);
+  --status-processing: var(--info-color);
+  --status-processing-bg: var(--info-light);
+  --status-ready: var(--success-color);
+  --status-ready-bg: var(--success-light);
+  --status-collected: var(--text-muted);
+  --status-collected-bg: var(--bg-tertiary);
+  --status-overdue: var(--danger-color);
+  --status-overdue-bg: var(--danger-light);
+  --status-voided: var(--text-muted);
+  --status-voided-bg: var(--bg-tertiary);
 
   /* Service type colors */
-  --service-wash: #3b82f6;
-  --service-dry-clean: #8b5cf6;
-  --service-iron: #f59e0b;
-  --service-express: #ef4444;
-  --service-fold: #10b981;
+  --service-wash: var(--info-color);
+  --service-dry-clean: var(--secondary-color);
+  --service-iron: var(--warning-color);
+  --service-express: var(--danger-color);
+  --service-fold: var(--success-color);
 
   /* Touch targets */
   --touch-target-min: 44px;
@@ -577,24 +585,24 @@ textarea:focus {
 }
 
 [data-theme="dark"] {
-  --status-ppending: #fbbf24;
-  --status-pending-bg: rgba(251, 191, 36, 0.15);
-  --status-processing: #60a5fa;
-  --status-processing-bg: rgba(96, 165, 250, 0.15);
-  --status-ready: #34d399;
-  --status-ready-bg: rgba(52, 211, 153, 0.15);
-  --status-collected: #9ca3af;
-  --status-collected-bg: rgba(156, 163, 175, 0.15);
-  --status-overdue: #f87171;
-  --status-overdue-bg: rgba(248, 113, 113, 0.15);
-  --status-voided: #6b7280;
-  --status-voided-bg: rgba(107, 114, 128, 0.15);
+  --status-pending: var(--warning-color);
+  --status-pending-bg: var(--warning-light);
+  --status-processing: var(--info-color);
+  --status-processing-bg: var(--info-light);
+  --status-ready: var(--success-color);
+  --status-ready-bg: var(--success-light);
+  --status-collected: var(--text-muted);
+  --status-collected-bg: var(--bg-tertiary);
+  --status-overdue: var(--danger-color);
+  --status-overdue-bg: var(--danger-light);
+  --status-voided: var(--text-muted);
+  --status-voided-bg: var(--bg-tertiary);
 
-  --service-wash: #60a5fa;
-  --service-dry-clean: #a78bfa;
-  --service-iron: #fbbf24;
-  --service-express: #f87171;
-  --service-fold: #34d399;
+  --service-wash: var(--info-color);
+  --service-dry-clean: var(--secondary-color);
+  --service-iron: var(--warning-color);
+  --service-express: var(--danger-color);
+  --service-fold: var(--success-color);
 }
 
 /* ============================================================
@@ -721,30 +729,31 @@ textarea:focus {
    PHASE 6: Global Touch Optimization
    ============================================================ */
 
-/* Ensure all interactive elements meet touch target size */
-@media (pointer: coarse) {
+/* Keep interactive controls touch-friendly on touch devices and compact viewports. */
+@media (pointer: coarse), (max-width: 1024px) {
   button,
   .btn,
   .btn-small,
   .btn-secondary,
   .btn-primary,
+  .dk-btn,
   [role="button"] {
-    min-height: var(--touch-target-min);
-    min-width: var(--touch-target-min);
+    min-height: var(--touch-target-min) !important;
+    min-width: var(--touch-target-min) !important;
   }
 
   input,
   select,
   textarea {
-    min-height: var(--touch-target-min);
-    font-size: 16px; /* Prevents iOS zoom on focus */
+    min-height: var(--touch-target-min) !important;
+    font-size: 16px !important;
   }
 
   /* Larger tap targets on tables */
   td button,
   .table-action {
-    min-height: 36px;
-    min-width: 36px;
+    min-height: var(--touch-target-min);
+    min-width: var(--touch-target-min);
   }
 }
 

@@ -231,6 +231,9 @@ export async function searchCustomers(q, options = {}) {
     }
   }
   const params = new URLSearchParams({ q: term, limit: String(limit) });
+  if (openBranchId != null) {
+    params.set('branch_id', String(openBranchId));
+  }
   const res = await api.get(`/customers/search?${params.toString()}`);
   return { ...res, data: res.data || [] };
 }
@@ -1014,7 +1017,7 @@ export async function getBankDepositTotal(params = {}) {
 export const validateCoupon = (code, subtotal, branchId) =>
   api.post('/coupons/validate', { code, subtotal, branch_id: branchId });
 export const getCoupons = () => api.get('/coupons');
-export const getCouponSummary = () => api.get('/coupons/summary');
+export const getCouponSummary = (params = {}) => api.get('/coupons/summary', { params });
 export const createCoupon = (data) => api.post('/coupons', data);
 export const updateCoupon = (id, data) => api.put(`/coupons/${id}`, data);
 
@@ -1022,20 +1025,20 @@ export const updateCoupon = (id, data) => api.put(`/coupons/${id}`, data);
 export const getCustomerLoyalty = (customerId) => api.get(`/loyalty/customer/${customerId}`);
 export const getLoyaltyTransactions = (customerId, limit = 50) => api.get(`/loyalty/customer/${customerId}/transactions`, { params: { limit } });
 export const earnLoyaltyPoints = (customerId, orderId, orderAmount) => api.post('/loyalty/earn', { customerId, orderId, orderAmount });
-export const redeemLoyaltyPoints = (customerId, points, orderId, opts = {}) =>
-  api.post('/loyalty/redeem', {
-    customerId,
-    points,
-    orderId,
-    orderSubtotal: opts.orderSubtotal,
-  });
 /**
- * Redeem tokens against a TSh value the cashier/manager specifies.
+ * Redeem loyalty points against a TSh value the cashier/manager specifies.
  * payload: { customerId, purpose: 'discount'|'delivery'|'service', valueTSh, note?, orderId?,
  *            orderSubtotal?, managerApproved?, dryRun? }
  * dryRun validates (balance, receipt cap, manager rule) without deducting.
  */
-export const redeemLoyaltyTokens = (payload) => api.post('/loyalty/redeem', payload);
+export const redeemLoyaltyPoints = (payloadOrCustomerId, points, orderId, opts = {}) => {
+  const payload = payloadOrCustomerId && typeof payloadOrCustomerId === 'object'
+    ? payloadOrCustomerId
+    : { customerId: payloadOrCustomerId, points, orderId, orderSubtotal: opts.orderSubtotal };
+  return api.post('/loyalty/redeem', payload);
+};
+// Backward-compatible wrapper name for integrations using the old terminology.
+export const redeemLoyaltyTokens = redeemLoyaltyPoints;
 export const getLoyaltyRewards = () => api.get('/loyalty/rewards');
 export const getLoyaltyTiers = () => api.get('/loyalty/tiers');
 

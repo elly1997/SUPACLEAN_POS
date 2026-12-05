@@ -371,57 +371,57 @@ function getTermsAndConditionsUrl() {
   return process.env.TERMS_AND_CONDITIONS_URL || '';
 }
 
-/** SMS toggle: settings key `sms_show_tokens` (default on). Set to 'false' to hide token balances. */
-const SMS_TOKENS_SETTING_KEY = 'sms_show_tokens';
-let smsTokensEnabledCache = { value: true, fetchedAtMs: 0 };
+/** Keep the historical setting key so existing SMS preferences remain effective. */
+const SMS_POINTS_SETTING_KEY = 'sms_show_tokens';
+let smsPointsEnabledCache = { value: true, fetchedAtMs: 0 };
 
-async function isSmsTokensEnabled() {
+async function isSmsPointsEnabled() {
   const now = Date.now();
-  if (now - smsTokensEnabledCache.fetchedAtMs < 5000) return smsTokensEnabledCache.value;
+  if (now - smsPointsEnabledCache.fetchedAtMs < 5000) return smsPointsEnabledCache.value;
   try {
-    const row = await dbGetAsync('SELECT setting_value FROM settings WHERE setting_key = ?', [SMS_TOKENS_SETTING_KEY]);
+    const row = await dbGetAsync('SELECT setting_value FROM settings WHERE setting_key = ?', [SMS_POINTS_SETTING_KEY]);
     const raw = row?.setting_value;
     const enabled =
       raw == null
         ? true
         : !['false', '0', 'disabled', 'disable', 'off'].includes(String(raw).toLowerCase().trim());
-    smsTokensEnabledCache = { value: enabled, fetchedAtMs: now };
+    smsPointsEnabledCache = { value: enabled, fetchedAtMs: now };
     return enabled;
   } catch (err) {
-    // Fail open: default behaviour is to show the token balance.
-    console.error('SMS token toggle lookup failed:', err?.message || err);
+    // Fail open: default behaviour is to show the loyalty point balance.
+    console.error('SMS loyalty-points toggle lookup failed:', err?.message || err);
     return true;
   }
 }
 
 /**
- * Current token balance for a customer (0 if no loyalty wallet yet).
+ * Current loyalty point balance for a customer (0 if no wallet yet).
  * Returns null when the toggle is off or the lookup fails, so the SMS simply omits the segment.
  */
-async function getTokensForSms(customerId) {
+async function getLoyaltyPointsForSms(customerId) {
   if (!customerId) return null;
-  if (!(await isSmsTokensEnabled())) return null;
+  if (!(await isSmsPointsEnabled())) return null;
   try {
-    const row = await dbGetAsync('SELECT COALESCE(current_points, 0) AS tokens FROM loyalty_points WHERE customer_id = ?', [
+    const row = await dbGetAsync('SELECT COALESCE(current_points, 0) AS points FROM loyalty_points WHERE customer_id = ?', [
       customerId
     ]);
-    return Math.max(0, Math.floor(Number(row?.tokens) || 0));
+    return Math.max(0, Math.floor(Number(row?.points) || 0));
   } catch (err) {
-    console.error('SMS token lookup failed:', err?.message || err);
+    console.error('SMS loyalty-points lookup failed:', err?.message || err);
     return null;
   }
 }
 
-/** Compact token segment, e.g. "Tokens (12)". Empty string when tokens is null/invalid. */
-function formatTokensSmsSegment(tokens) {
-  if (tokens === null || tokens === undefined || tokens === '') return '';
-  const n = Number(tokens);
+/** Compact SMS point segment, e.g. "Points (12)". Empty when the balance is invalid. */
+function formatPointsSmsSegment(points) {
+  if (points === null || points === undefined || points === '') return '';
+  const n = Number(points);
   if (!Number.isFinite(n)) return '';
-  return `Tokens (${Math.max(0, Math.floor(n))})`;
+  return `Points (${Math.max(0, Math.floor(n))})`;
 }
 
 /**
- * Join head + tail within maxLen. The tail (token segment, sign-off) is always kept;
+ * Join head + tail within maxLen. The tail (points segment, sign-off) is always kept;
  * only the head is shortened with "..." if needed.
  */
 function fitSmsHeadAndTail(head, tail, maxLen) {
@@ -481,16 +481,16 @@ function composeSmsWithNameFallback(makeParts, fullName, maxLen = SMS_SINGLE_SEG
  * @param {number} totalAmount - Total in TSh
  * @param {string} paymentStatus - paid_full, not_paid, advance, credit
  * @param {string} [estimatedDate] - Optional estimated collection date for SMS
- * @param {number|null} [tokens] - Customer's current token balance; null omits the segment
+ * @param {number|null} [points] - Customer's current points balance; null omits the segment
  */
-function generateOrderReceiptSms(receiptNumber, customerName, customerId, itemsDescription, totalAmount, paymentStatus, estimatedDate = null, tokens = null) {
+function generateOrderReceiptSms(receiptNumber, customerName, customerId, itemsDescription, totalAmount, paymentStatus, estimatedDate = null, points = null) {
   const amountStr = typeof totalAmount === 'number' ? totalAmount.toLocaleString() : String(totalAmount);
   const statusStr = formatPaymentStatusForSms(paymentStatus);
   const safeReceipt = String(receiptNumber || '').replace(/\s+/g, ' ').trim();
-  const tokenPart = formatTokensSmsSegment(tokens);
+  const pointsPart = formatPointsSmsSegment(points);
   const makeParts = (name) => ({
     head: `Habari ${name}, receipt ${safeReceipt}, TSh ${amountStr}, ${statusStr}.`,
-    tail: tokenPart ? `${tokenPart}. Thank you.` : 'Thank you.'
+    tail: pointsPart ? `${pointsPart}. Thank you.` : 'Thank you.'
   });
   return composeSmsWithNameFallback(makeParts, toSmsSafeName(customerName, 'Customer'));
 }
@@ -569,15 +569,15 @@ function daysOverdueFromEstimated(estimatedDate) {
  * @param {string} customerName
  * @param {number} daysOverdue - Days after estimated_collection_date (due = received + 3 days)
  * @param {number} balanceDue
- * @param {number|null} [tokens] - Customer's current token balance; null omits the segment
+ * @param {number|null} [points] - Customer's current points balance; null omits the segment
  */
-function generateCollectionReminder(receiptNumber, customerName, daysOverdue = 0, balanceDue = 0, tokens = null) {
+function generateCollectionReminder(receiptNumber, customerName, daysOverdue = 0, balanceDue = 0, points = null) {
   const overdueDays = Number.isFinite(Number(daysOverdue)) ? Math.max(0, Number(daysOverdue)) : 0;
   const safeBalance = Number.isFinite(Number(balanceDue)) ? Math.max(0, Number(balanceDue)) : 0;
   const balanceText = Number(safeBalance).toLocaleString();
   const safeReceipt = String(receiptNumber || '').replace(/\s+/g, ' ').trim();
-  const tokenPart = formatTokensSmsSegment(tokens);
-  const tail = tokenPart ? `${tokenPart}. Karibu sana.` : 'Karibu sana.';
+  const pointsPart = formatPointsSmsSegment(points);
+  const tail = pointsPart ? `${pointsPart}. Karibu sana.` : 'Karibu sana.';
   const makeParts = (name) => ({
     head: `Habari ${name}, oda yako tayari kuchukuliwa. Risiti: ${safeReceipt}. Siku za kuchelewa: ${overdueDays}. Salio: TSh ${balanceText}.`,
     tail
@@ -622,8 +622,10 @@ module.exports = {
   generateInvoiceReminder,
   generatePaymentNoticeShort,
   generateOrderReceiptSms,
-  getTokensForSms,
-  formatTokensSmsSegment,
+  getLoyaltyPointsForSms,
+  formatPointsSmsSegment,
+  getTokensForSms: getLoyaltyPointsForSms,
+  formatTokensSmsSegment: formatPointsSmsSegment,
   getTermsAndConditionsUrl,
   formatPaymentStatusForSms,
   formatPaymentStatusForSmsSwahili

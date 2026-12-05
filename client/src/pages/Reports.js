@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
+import { Check, ChevronDown, ChevronRight, Ticket, X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import {
   getOverviewReport,
@@ -11,18 +12,24 @@ import {
   setReportsMonthlyTarget,
   unreconcileDailyCash,
   getBankDeposits,
+  getBranchFeatures,
   getBranches,
   getCouponSummary
 } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import useHorizontalScrollRegion from '../hooks/useHorizontalScrollRegion';
+import { getBusinessTodayYmd } from '../utils/businessDate';
+import { POINT_EARN_SPEND_TSH, POINT_VALUE_TSH } from '../utils/loyaltyPoints';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import './Reports.css';
 
 const ReportsCharts = lazy(() =>
   import(/* webpackChunkName: "reports-recharts" */ './ReportsCharts')
 );
+
+const isFeatureEnabled = (value) => value === true || value === 1 || value === '1' || value === 't';
 
 class ChartErrorBoundary extends React.Component {
   state = { hasError: false };
@@ -56,6 +63,17 @@ const formatDelta = (pct) => {
   return { label: `${v}%`, className: 'reports-delta--down' };
 };
 
+const isProfitRowReconciled = (row) => {
+  const value = row.is_reconciled;
+  return value === true || value === 1 || value === '1' || value === 'true';
+};
+
+const isValidYmd = (value) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value || '')) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+
 const reportsChartSuspenseFallback = (
   <div className="report-chart-wrap report-chart-fallback" role="status" aria-live="polite">
     <p>Loading chart…</p>
@@ -63,30 +81,28 @@ const reportsChartSuspenseFallback = (
 );
 
 const presetRanges = () => {
-  const today = new Date();
-  const y = today.getFullYear();
-  const m = today.getMonth();
-  const d = today.getDate();
-  const toStr = (date) => date.toISOString().split('T')[0];
+  const [y, m, d] = getBusinessTodayYmd().split('-').map(Number);
+  const toStr = (year, month, day) => new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+  const today = toStr(y, m - 1, d);
   return {
     last7: {
-      start: toStr(new Date(y, m, d - 6)),
-      end: toStr(today),
+      start: toStr(y, m - 1, d - 6),
+      end: today,
       label: 'Last 7 days'
     },
     thisMonth: {
-      start: toStr(new Date(y, m, 1)),
-      end: toStr(today),
+      start: toStr(y, m - 1, 1),
+      end: today,
       label: 'This month'
     },
     lastMonth: {
-      start: toStr(new Date(y, m - 1, 1)),
-      end: toStr(new Date(y, m, 0)),
+      start: toStr(y, m - 2, 1),
+      end: toStr(y, m - 1, 0),
       label: 'Last month'
     },
     today: {
-      start: toStr(today),
-      end: toStr(today),
+      start: today,
+      end: today,
       label: 'Today'
     }
   };
@@ -118,7 +134,7 @@ const Reports = () => {
   const [searchParams] = useSearchParams();
   const { showToast, ToastContainer } = useToast();
   const { branch, user, hasPermission, selectedBranchId } = useAuth();
-  const csvBranchLabel = branch?.name || (branch?.id != null ? `Branch ID ${branch.id}` : null);
+  const previousBranchId = useRef(selectedBranchId);
   const [summary, setSummary] = useState(null);
   const [financialReport, setFinancialReport] = useState(null);
   const [couponSummary, setCouponSummary] = useState(null);
@@ -153,6 +169,7 @@ const Reports = () => {
   const [loading, setLoading] = useState(true);
   const [tabLoading, setTabLoading] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const initialLoadStarted = useRef(false);
   const [activeTab, setActiveTab] = useState('overview');
   const [loadedTabs, setLoadedTabs] = useState({ overview: false, sales: false, services: false, customers: false });
   const [expandedSections, setExpandedSections] = useState({
@@ -167,15 +184,48 @@ const Reports = () => {
   const [unreconcileReason, setUnreconcileReason] = useState('');
   const [unreconcileSubmitting, setUnreconcileSubmitting] = useState(false);
   const [bankDeposits, setBankDeposits] = useState([]);
+  const [bankDepositsFeatureEnabled, setBankDepositsFeatureEnabled] = useState(false);
   const [businessHealth, setBusinessHealth] = useState(null);
   const [branchesList, setBranchesList] = useState([]);
   const tableScrollHandlers = useHorizontalScrollRegion();
   const isAdmin = user?.role === 'admin';
-  const canViewBankDeposits = hasPermission('canManageCash');
+  const canViewBankDeposits = hasPermission('canManageCash') && (isAdmin || bankDepositsFeatureEnabled);
+
+  useEffect(() => {
+    if (isAdmin) {
+      setBankDepositsFeatureEnabled(true);
+      return;
+    }
+
+    const branchId = user?.branchId ?? branch?.id;
+    if (user?.role !== 'manager' || !branchId) {
+      setBankDepositsFeatureEnabled(false);
+      return;
+    }
+
+    let cancelled = false;
+    getBranchFeatures(branchId)
+      .then((res) => {
+        if (cancelled) return;
+        const enabled = (res.data || []).some(
+          (feature) => feature.feature_key === 'bank_deposits' && isFeatureEnabled(feature.is_enabled)
+        );
+        setBankDepositsFeatureEnabled(enabled);
+      })
+      .catch((error) => {
+        console.error('Error loading report branch features:', error);
+        if (cancelled) return;
+        setBankDepositsFeatureEnabled(false);
+        showToast('Could not verify branch bank-deposit access. Deposit reporting is hidden.', 'error');
+      });
+
+    return () => { cancelled = true; };
+  }, [isAdmin, user?.role, user?.branchId, branch?.id, showToast]);
 
   const branchPerformance = useMemo(() => {
     const map = new Map();
     for (const row of profitReport) {
+      if (!isProfitRowReconciled(row)) continue;
       const id = row.branch_id;
       if (id == null) continue;
       const o = map.get(id) || {
@@ -229,12 +279,13 @@ const Reports = () => {
     const name = branchesList.find((b) => b.id === selectedBranchId)?.name;
     return name || branch?.name || (selectedBranchId != null ? `Branch #${selectedBranchId}` : 'Current branch');
   }, [selectedBranchId, isAdmin, branchesList, branch?.name]);
+  const csvBranchLabel = scopeLabel;
 
   const loadOverviewTab = useCallback(async (isInitial = false) => {
     if (isInitial) { setLoading(true); setLoadError(null); }
     else setTabLoading(true);
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = getBusinessTodayYmd();
       const depositPromise =
         canViewBankDeposits
           ? getBankDeposits({ start_date: dateRange.start, end_date: dateRange.end }).catch(() => ({ data: [] }))
@@ -255,7 +306,9 @@ const Reports = () => {
       setSalesReport(salesRes.data || []);
       setBusinessHealth(healthRes.data || null);
       setBankDeposits(Array.isArray(depRes.data) ? depRes.data : []);
-      getCouponSummary().then((r) => setCouponSummary(r.data || null)).catch(() => setCouponSummary(null));
+      getCouponSummary({ start_date: dateRange.start, end_date: dateRange.end })
+        .then((r) => setCouponSummary(r.data || null))
+        .catch(() => setCouponSummary(null));
       setLoadedTabs((prev) => ({ ...prev, overview: true }));
       const synced = [summaryRes, financialRes].find((r) => r.fromCache && r.syncedAt);
       if (synced) setLastSyncedAt(synced.syncedAt); else setLastSyncedAt(null);
@@ -278,6 +331,12 @@ const Reports = () => {
       else setTabLoading(false);
     }
   }, [dateRange.start, dateRange.end, reportPeriod, canViewBankDeposits]);
+
+  useEffect(() => {
+    if (initialLoadStarted.current && canViewBankDeposits) {
+      loadOverviewTab(false);
+    }
+  }, [canViewBankDeposits, loadOverviewTab]);
 
   const loadTabData = useCallback(async (tab) => {
     setTabLoading(true);
@@ -316,8 +375,18 @@ const Reports = () => {
   }, [loadOverviewTab]);
 
   useEffect(() => {
+    if (initialLoadStarted.current) return;
+    initialLoadStarted.current = true;
     loadOverviewTab(true);
-  }, []);
+  }, [loadOverviewTab]);
+
+  useEffect(() => {
+    if (previousBranchId.current === selectedBranchId) return;
+    previousBranchId.current = selectedBranchId;
+    setLoadedTabs({ overview: false, sales: false, services: false, customers: false });
+    loadOverviewTab(false);
+    if (activeTab !== 'overview') loadTabData(activeTab);
+  }, [selectedBranchId, activeTab, loadOverviewTab, loadTabData]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -352,6 +421,10 @@ const Reports = () => {
   };
 
   const handleDateRangeChange = async () => {
+    if (!isValidYmd(dateRange.start) || !isValidYmd(dateRange.end) || dateRange.start > dateRange.end) {
+      showToast('Choose a valid date range with the start date on or before the end date.', 'error');
+      return;
+    }
     setLoadedTabs({ overview: false, sales: false, services: false, customers: false });
     if (activeTab === 'overview') {
       await loadOverviewTab(false);
@@ -359,11 +432,6 @@ const Reports = () => {
       await loadOverviewTab(false);
       await loadTabData(activeTab);
     }
-  };
-
-  const isProfitRowReconciled = (row) => {
-    const v = row.is_reconciled;
-    return v === true || v === 1 || v === '1' || v === 'true';
   };
 
   const openUnreconcileModal = (row) => {
@@ -472,6 +540,7 @@ const Reports = () => {
 
   const chartColors = { revenue: 'var(--primary-color)', expenses: '#f44336', profit: '#4caf50' };
   const profitChartData = (profitReport || [])
+    .filter(isProfitRowReconciled)
     .slice()
     .reverse()
     .map((r) => ({
@@ -540,9 +609,16 @@ const Reports = () => {
         <div className="reports-dashboard-header-inner">
           <div>
             <h1 className="reports-dashboard-title">Reports &amp; analytics</h1>
-            <p className="reports-dashboard-sub">Reconciled financials, sales velocity, and bank deposits for the selected period.</p>
+            <p className="reports-dashboard-sub">
+              {canViewBankDeposits
+                ? 'Reconciled financials, sales performance, and bank deposits for the selected period.'
+                : 'Reconciled financials and sales performance for the selected period.'}
+            </p>
           </div>
-          <div className="reports-scope-chip" title="Change branch in the sidebar (admin)">
+          <div
+            className="reports-scope-chip"
+            title={isAdmin ? 'Change branch in the sidebar to adjust report scope.' : 'Report data is limited to your assigned branch.'}
+          >
             <span className="reports-scope-chip-label">Scope</span>
             <span className="reports-scope-chip-value">{scopeLabel}</span>
           </div>
@@ -663,7 +739,7 @@ const Reports = () => {
           {couponSummary && (
             <section className="reports-panel reports-panel--coupon-summary" aria-label="Coupon usage summary">
               <div className="reports-panel-heading">
-                <h2 className="reports-panel-heading">🎟️ Coupon usage</h2>
+                <h2 className="reports-panel-heading"><AppIcon icon={Ticket} size={18} /> Coupon usage</h2>
                 <p className="reports-panel-lead">Coupons applied across the selected period.</p>
               </div>
               <div className="reports-kpi-grid reports-kpi-grid--sm">
@@ -689,7 +765,12 @@ const Reports = () => {
           )}
 
           <section className="reports-panel reports-panel--today">
-            <h2 className="reports-panel-heading">Today (live)</h2>
+            <h2 className="reports-panel-heading">Today (cash summary)</h2>
+            {Number(summary?.branch_rows) > 0 && !summary?.is_reconciled && (
+              <p className="reports-panel-lead" role="status">
+                This cash summary is open; its figures are provisional until reconciled.
+              </p>
+            )}
             <div className="reports-kpi-grid reports-kpi-grid--sm">
               <div className="reports-kpi reports-kpi--income">
                 <span className="reports-kpi-label">Total income</span>
@@ -714,7 +795,9 @@ const Reports = () => {
             <div className="reports-control-head">
               <h2 className="reports-panel-heading">Period &amp; grouping</h2>
               <p className="reports-control-hint">
-                Admins: use the <strong>branch selector</strong> in the sidebar to compare all branches or focus one location. Data below respects that scope.
+                {isAdmin
+                  ? <>Use the <strong>branch selector</strong> in the sidebar to compare all branches or focus one location. Data below respects that scope.</>
+                  : <>Data is restricted to your assigned branch; choose a date range and grouping to review its performance.</>}
               </p>
             </div>
             <div className="reports-presets-row">
@@ -849,7 +932,7 @@ const Reports = () => {
             <section className="reports-panel reports-panel--monthly" aria-label="Monthly summary">
               <h2 className="reports-panel-heading">Monthly business summary</h2>
               <p className="reports-panel-lead">
-                Each column is one calendar month of <strong>reconciled</strong> daily cash data in the current branch scope. Use this for board-level revenue and cost trends.
+              Each column is one calendar month of <strong>reconciled</strong> daily cash data in the current branch scope.
               </p>
               <div className="reports-monthly-cards">
                 {financialReport.data.slice(0, 12).map((row, idx) => (
@@ -875,8 +958,12 @@ const Reports = () => {
           <div className="reports-split-layout">
             {branchPerformance.length > 0 && (
               <section className="reports-panel reports-panel--branch" aria-label="Branch comparison">
-                <h2 className="reports-panel-heading">Branch comparison</h2>
-                <p className="reports-panel-lead">Totals from reconciled daily summaries in this date range (per branch).</p>
+                <h2 className="reports-panel-heading">{isAdmin ? 'Branch comparison' : 'Branch performance'}</h2>
+                <p className="reports-panel-lead">
+                  {isAdmin
+                    ? 'Totals from reconciled daily summaries in this date range (per branch).'
+                    : 'Totals from reconciled daily summaries for your branch.'}
+                </p>
                 <div className="table-wrapper interactive-scroll-region" tabIndex={0} role="region" {...tableScrollHandlers}>
                   <table className="reports-table-pro">
                     <thead>
@@ -971,12 +1058,12 @@ const Reports = () => {
                         <td style={{ textAlign: 'right', color: 'var(--primary-color)' }}>
                           {formatTSh(row.total_revenue)}
                         </td>
-                        <td style={{ textAlign: 'right', color: '#f44336' }}>{formatTSh(row.total_expenses)}</td>
-                        <td style={{ textAlign: 'right', color: parseFloat(row.profit || 0) >= 0 ? '#4caf50' : '#f44336', fontWeight: 'bold' }}>
+                        <td style={{ textAlign: 'right', color: 'var(--danger-color)' }}>{formatTSh(row.total_expenses)}</td>
+                        <td style={{ textAlign: 'right', color: parseFloat(row.profit || 0) >= 0 ? 'var(--success-color)' : 'var(--danger-color)', fontWeight: 'bold' }}>
                           {formatTSh(row.profit)}
                         </td>
                         <td style={{ textAlign: 'center' }}>
-                          {row.reconciled_days > 0 ? `✅ ${row.reconciled_days}/${row.days_count}` : '❌'}
+                          {row.reconciled_days > 0 ? <><AppIcon icon={Check} size={14} /> {row.reconciled_days}/{row.days_count}</> : <AppIcon icon={X} size={14} />}
                         </td>
                       </tr>
                     ))}
@@ -995,18 +1082,21 @@ const Reports = () => {
           {/* Daily Profit section */}
           <div className="reports-panel reports-panel--daily">
             <h2 className="reports-panel-heading reports-panel-heading--row">
-              <span>Daily profit (reconciled detail)</span>
+              <span>Daily cash summary detail</span>
               <button
                 type="button"
                 className="collapse-btn"
                 onClick={() => toggleSection('dailyProfit')}
                 aria-expanded={expandedSections.dailyProfit}
               >
-                {expandedSections.dailyProfit ? '▼' : '▶'}
+                <AppIcon icon={expandedSections.dailyProfit ? ChevronDown : ChevronRight} size={17} />
               </button>
             </h2>
             {expandedSections.dailyProfit && (
               <>
+                <p className="reports-panel-lead">
+                  Open rows are provisional and excluded from reconciled financial totals.
+                </p>
                 {isAdmin && (
                   <p className="reports-admin-unreconcile-hint">
                     <strong>Admin:</strong> Reconciled days that still need corrections (missing expense, cash payment, book sale, etc.) can be{' '}
@@ -1116,7 +1206,7 @@ const Reports = () => {
               onClick={() => toggleSection('sales')}
               aria-expanded={expandedSections.sales}
             >
-              {expandedSections.sales ? '▼' : '▶'}
+              <AppIcon icon={expandedSections.sales ? ChevronDown : ChevronRight} size={17} />
             </button>
           </h2>
           {expandedSections.sales && (
@@ -1203,7 +1293,7 @@ const Reports = () => {
               onClick={() => toggleSection('services')}
               aria-expanded={expandedSections.services}
             >
-              {expandedSections.services ? '▼' : '▶'}
+              <AppIcon icon={expandedSections.services ? ChevronDown : ChevronRight} size={17} />
             </button>
           </h2>
           {expandedSections.services && (
@@ -1277,14 +1367,14 @@ const Reports = () => {
           <p className="reports-live-line" aria-live="polite">{customersSummaryLine}</p>
           <p className="reports-panel-lead">Filter by calendar month; independent of the Overview date range.</p>
           <h2 className="reports-panel-heading reports-panel-heading--row">
-            <span>Top customers — loyalty</span>
+            <span>Top customers — loyalty points</span>
             <button
               type="button"
               className="collapse-btn"
               onClick={() => toggleSection('customers')}
               aria-expanded={expandedSections.customers}
             >
-              {expandedSections.customers ? '▼' : '▶'}
+              <AppIcon icon={expandedSections.customers ? ChevronDown : ChevronRight} size={17} />
             </button>
           </h2>
           {expandedSections.customers && (
@@ -1340,15 +1430,16 @@ const Reports = () => {
                 )}
               </div>
               <div className="reports-info-banner">
-                <strong>Tokens:</strong> earned on collection (paid full). Whole tokens only: 1 / TSh 20,000 paid cash per receipt (40,000 = 2) · redeem from 50 · 1 token = TSh 500
+                <strong>Loyalty points:</strong> Base earn rate is 1 point per TSh {POINT_EARN_SPEND_TSH.toLocaleString()} cash collected per receipt; tier multipliers and upgrade bonuses may add points. Redeem each point for TSh {POINT_VALUE_TSH.toLocaleString()}. Balance and tier progress reset every 1 January.
               </div>
               {loyaltySummary && (
                 <div className="reports-info-banner" style={{ marginTop: 8 }}>
-                  <strong>Liability:</strong> {Number(loyaltySummary.liability_points || 0).toLocaleString()} pts
+                  <strong>Wallet liability for active customers:</strong> {Number(loyaltySummary.liability_points || 0).toLocaleString()} loyalty points
                   {' ≈ '}
                   TSh {Number(loyaltySummary.liability_tsh_estimate || 0).toLocaleString()}
                   {' · '}
                   {Number(loyaltySummary.customers_with_balance || 0).toLocaleString()} customers with balance
+                  {' · Customer wallet balances are shared across branches.'}
                 </div>
               )}
               <div className="table-wrapper interactive-scroll-region" tabIndex={0} role="region" aria-label="Customer report table" {...tableScrollHandlers}>
@@ -1381,7 +1472,7 @@ const Reports = () => {
                               <span className="points-display points-monthly">{customer.monthly_points_earned ?? 0} earned</span>
                               <span className="points-display points-current">{customer.monthly_points_redeemed ?? 0} redeemed</span>
                               <span className="points-display points-current">{customer.current_points ?? 0} available</span>
-                              <span className="points-lifetime">{customer.lifetime_points ?? 0} lifetime</span>
+                              <span className="points-lifetime">{customer.tier_points_this_year ?? customer.lifetime_points ?? 0} tier points this year</span>
                             </div>
                           </td>
                           <td>

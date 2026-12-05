@@ -1,6 +1,7 @@
 const sqlite3 = require('sqlite3').verbose();
 const path = require('path');
 const fs = require('fs');
+const { normalizePhoneDigits } = require('../utils/customerPhone');
 
 // Ensure database directory exists
 const dbDir = path.join(__dirname, '../../database');
@@ -39,6 +40,7 @@ function initializeTables() {
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
     phone TEXT NOT NULL UNIQUE,
+    phone_normalized TEXT,
     email TEXT,
     address TEXT,
     tin TEXT,
@@ -146,6 +148,10 @@ function initializeTables() {
     expenses_from_mpesa REAL DEFAULT 0,
     cash_in_hand REAL DEFAULT 0,
     closing_balance REAL DEFAULT 0,
+    opening_cash_declared REAL,
+    opening_variance REAL NOT NULL DEFAULT 0,
+    opening_session_by TEXT,
+    opening_session_at DATETIME,
     is_reconciled INTEGER DEFAULT 0,
     reconciled_by TEXT,
     reconciled_at DATETIME,
@@ -164,7 +170,11 @@ function initializeTables() {
     description TEXT,
     receipt_number TEXT,
     created_by TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    is_voided INTEGER NOT NULL DEFAULT 0,
+    void_reason TEXT,
+    voided_by TEXT,
+    voided_at DATETIME
   )`);
 
   // Bank Accounts table (admin-managed list for deposit dropdown)
@@ -205,6 +215,184 @@ function initializeTables() {
     FOREIGN KEY (customer_id) REFERENCES customers(id),
     FOREIGN KEY (order_id) REFERENCES orders(id)
   )`);
+
+  db.run(`CREATE TABLE IF NOT EXISTS admin_inbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT,
+    branch_id INTEGER,
+    branch_name TEXT,
+    branch_code TEXT,
+    status TEXT NOT NULL DEFAULT 'unread',
+    action_status TEXT,
+    priority TEXT NOT NULL DEFAULT 'normal',
+    dedupe_key TEXT,
+    payload TEXT NOT NULL DEFAULT '{}',
+    requested_by TEXT,
+    requested_by_user_id INTEGER,
+    reviewed_by TEXT,
+    reviewed_by_user_id INTEGER,
+    reviewed_at DATETIME,
+    review_note TEXT,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`);
+
+  db.run(`CREATE TABLE IF NOT EXISTS idempotency_keys (
+    idempotency_key TEXT NOT NULL,
+    route TEXT NOT NULL,
+    response_status INTEGER NOT NULL,
+    response_body TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (idempotency_key, route)
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_idempotency_keys_created ON idempotency_keys(created_at)');
+
+  db.run(`CREATE TABLE IF NOT EXISTS branch_receipt_sequences (
+    branch_id INTEGER NOT NULL DEFAULT 0,
+    seq_date DATE NOT NULL,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (branch_id, seq_date)
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_branch_receipt_sequences_date ON branch_receipt_sequences(seq_date)');
+
+  db.run(`CREATE TABLE IF NOT EXISTS employees (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    employee_code TEXT UNIQUE,
+    tin_number TEXT,
+    phone TEXT,
+    branch_id INTEGER,
+    gross_salary REAL NOT NULL DEFAULT 0,
+    default_allowances REAL NOT NULL DEFAULT 0,
+    default_bonuses REAL NOT NULL DEFAULT 0,
+    default_other_deductions REAL NOT NULL DEFAULT 0,
+    nssf_enabled INTEGER NOT NULL DEFAULT 1,
+    nssf_employee_rate REAL NOT NULL DEFAULT 10,
+    nssf_employer_rate REAL NOT NULL DEFAULT 10,
+    paye_enabled INTEGER NOT NULL DEFAULT 1,
+    account_number TEXT,
+    bank_name TEXT,
+    bank_swift TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS salary_advances (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    employee_id INTEGER NOT NULL,
+    advance_date DATE NOT NULL,
+    amount REAL NOT NULL,
+    notes TEXT,
+    branch_id INTEGER,
+    created_by TEXT,
+    source_expense_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS payroll_monthly (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    month_key TEXT NOT NULL,
+    employee_id INTEGER NOT NULL,
+    gross_salary REAL NOT NULL DEFAULT 0,
+    allowances REAL NOT NULL DEFAULT 0,
+    bonuses REAL NOT NULL DEFAULT 0,
+    nssf_amount REAL NOT NULL DEFAULT 0,
+    nssf_employee_rate REAL NOT NULL DEFAULT 10,
+    nssf_employer_rate REAL NOT NULL DEFAULT 10,
+    employer_nssf_amount REAL NOT NULL DEFAULT 0,
+    taxable_income REAL NOT NULL DEFAULT 0,
+    paye_amount REAL NOT NULL DEFAULT 0,
+    other_deductions REAL NOT NULL DEFAULT 0,
+    salary_advances REAL NOT NULL DEFAULT 0,
+    total_deductions REAL NOT NULL DEFAULT 0,
+    net_salary REAL NOT NULL DEFAULT 0,
+    branch_id INTEGER,
+    computed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    computed_by TEXT,
+    nssf_enabled INTEGER NOT NULL DEFAULT 1,
+    paye_enabled INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(month_key, employee_id)
+  )`);
+  db.run(`CREATE TABLE IF NOT EXISTS payroll_periods (
+    month_key TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    completed_on DATE,
+    closed_at DATETIME,
+    closed_by TEXT
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_salary_advances_employee_date ON salary_advances(employee_id, advance_date)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_payroll_monthly_month_employee ON payroll_monthly(month_key, employee_id)');
+
+  db.run(`CREATE TABLE IF NOT EXISTS cleaning_customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    email TEXT,
+    address TEXT,
+    tin TEXT,
+    branch_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_customers_branch ON cleaning_customers(branch_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_customers_phone ON cleaning_customers(phone)');
+  db.run(`CREATE TABLE IF NOT EXISTS cleaning_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_type TEXT NOT NULL CHECK (document_type IN ('quotation', 'invoice')),
+    document_number TEXT NOT NULL UNIQUE,
+    cleaning_customer_id INTEGER NOT NULL REFERENCES cleaning_customers(id),
+    document_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    due_date DATE,
+    subtotal REAL NOT NULL DEFAULT 0,
+    total_amount REAL NOT NULL DEFAULT 0,
+    paid_amount REAL NOT NULL DEFAULT 0,
+    balance_due REAL,
+    notes TEXT,
+    branch_id INTEGER,
+    created_by TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_documents_date ON cleaning_documents(document_date DESC)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_documents_type ON cleaning_documents(document_type)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_documents_customer ON cleaning_documents(cleaning_customer_id)');
+  db.run(`CREATE TABLE IF NOT EXISTS cleaning_document_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cleaning_document_id INTEGER NOT NULL REFERENCES cleaning_documents(id) ON DELETE CASCADE,
+    line_number INTEGER NOT NULL DEFAULT 1,
+    service_type TEXT,
+    description TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    unit_price REAL NOT NULL DEFAULT 0,
+    total_amount REAL NOT NULL DEFAULT 0
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_document_items_doc ON cleaning_document_items(cleaning_document_id)');
+  db.run(`CREATE TABLE IF NOT EXISTS cleaning_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cleaning_document_id INTEGER NOT NULL REFERENCES cleaning_documents(id) ON DELETE CASCADE,
+    amount REAL NOT NULL,
+    payment_date DATE NOT NULL,
+    payment_method TEXT DEFAULT 'cash',
+    reference_number TEXT,
+    notes TEXT,
+    branch_id INTEGER,
+    created_by TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_payments_doc ON cleaning_payments(cleaning_document_id)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_payments_date ON cleaning_payments(payment_date)');
+  db.run(`CREATE TABLE IF NOT EXISTS cleaning_expenses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date DATE NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT,
+    amount REAL NOT NULL,
+    branch_id INTEGER,
+    created_by TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_expenses_date ON cleaning_expenses(date)');
+  db.run('CREATE INDEX IF NOT EXISTS idx_cleaning_expenses_branch ON cleaning_expenses(branch_id)');
 
   // SMS marketing templates (admin-managed message templates)
   db.run(`CREATE TABLE IF NOT EXISTS sms_marketing_templates (
@@ -467,6 +655,40 @@ function migrateDatabase() {
 
   // Add new columns to orders table if they don't exist
   db.serialize(() => {
+    db.run(`CREATE TABLE IF NOT EXISTS items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT,
+      category TEXT NOT NULL DEFAULT 'general',
+      base_price REAL NOT NULL DEFAULT 0,
+      service_type TEXT NOT NULL DEFAULT 'Wash, Press & Hanged',
+      is_active INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    db.run(`CREATE TABLE IF NOT EXISTS branch_item_prices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      branch_id INTEGER NOT NULL,
+      item_id INTEGER NOT NULL,
+      price REAL NOT NULL,
+      is_active INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(branch_id, item_id)
+    )`);
+    db.run('ALTER TABLE orders ADD COLUMN item_id INTEGER', (itemErr) => {
+      if (itemErr && !/duplicate column name/i.test(itemErr.message)) {
+        console.error('Error adding item_id to orders:', itemErr.message);
+      }
+    });
+    const priceListItems = require('./itemsPriceList');
+    for (const [name, category, basePrice, serviceType] of priceListItems) {
+      db.run(
+        'INSERT OR IGNORE INTO items (name, category, base_price, service_type) VALUES (?, ?, ?, ?)',
+        [name, category, basePrice, serviceType]
+      );
+    }
+
     db.all("PRAGMA table_info(orders)", [], (err, columns) => {
       if (err) {
         console.error('Error checking table info:', err);
@@ -667,6 +889,43 @@ function migrateDatabase() {
       db.all("PRAGMA table_info(customers)", [], (customerInfoErr, customerInfoColumns) => {
         if (!customerInfoErr && customerInfoColumns) {
           const customerInfoColumnNames = customerInfoColumns.map(col => col.name);
+          const backfillNormalizedPhones = () => {
+            db.all(
+              "SELECT id, phone FROM customers WHERE phone_normalized IS NULL OR phone_normalized = ''",
+              [],
+              (phoneErr, customers) => {
+                if (phoneErr) {
+                  console.error('Error checking normalized customer phones:', phoneErr.message);
+                  return;
+                }
+                customers.forEach((customer) => {
+                  const normalizedPhone = normalizePhoneDigits(customer.phone);
+                  if (normalizedPhone) {
+                    db.run(
+                      'UPDATE customers SET phone_normalized = ? WHERE id = ?',
+                      [normalizedPhone, customer.id],
+                      (updateErr) => {
+                        if (updateErr) {
+                          console.error('Error normalizing customer phone:', updateErr.message);
+                        }
+                      }
+                    );
+                  }
+                });
+              }
+            );
+          };
+          if (!customerInfoColumnNames.includes('phone_normalized')) {
+            db.run('ALTER TABLE customers ADD COLUMN phone_normalized TEXT', (alterErr) => {
+              if (alterErr) {
+                console.error('Error adding phone_normalized column to customers:', alterErr.message);
+                return;
+              }
+              backfillNormalizedPhones();
+            });
+          } else {
+            backfillNormalizedPhones();
+          }
           if (!customerInfoColumnNames.includes('primary_branch_id')) {
             db.run("ALTER TABLE customers ADD COLUMN primary_branch_id INTEGER", (alterErr) => {
               if (!alterErr) {
@@ -722,6 +981,18 @@ function migrateDatabase() {
       db.all("PRAGMA table_info(expenses)", [], (expErr, expColumns) => {
         if (!expErr && expColumns) {
           const expColumnNames = expColumns.map(col => col.name);
+          if (!expColumnNames.includes('is_voided')) {
+            db.run('ALTER TABLE expenses ADD COLUMN is_voided INTEGER NOT NULL DEFAULT 0');
+          }
+          if (!expColumnNames.includes('void_reason')) {
+            db.run('ALTER TABLE expenses ADD COLUMN void_reason TEXT');
+          }
+          if (!expColumnNames.includes('voided_by')) {
+            db.run('ALTER TABLE expenses ADD COLUMN voided_by TEXT');
+          }
+          if (!expColumnNames.includes('voided_at')) {
+            db.run('ALTER TABLE expenses ADD COLUMN voided_at DATETIME');
+          }
           if (!expColumnNames.includes('branch_id')) {
             db.run("ALTER TABLE expenses ADD COLUMN branch_id INTEGER", (alterErr) => {
               if (!alterErr) console.log('OK:  Added branch_id column to expenses');
@@ -795,6 +1066,18 @@ function migrateDatabase() {
                 console.log('OK:  Added credit_sales column to daily_cash_summaries');
               }
             });
+          }
+          if (!dcsColumnNames.includes('opening_cash_declared')) {
+            db.run('ALTER TABLE daily_cash_summaries ADD COLUMN opening_cash_declared REAL');
+          }
+          if (!dcsColumnNames.includes('opening_variance')) {
+            db.run('ALTER TABLE daily_cash_summaries ADD COLUMN opening_variance REAL NOT NULL DEFAULT 0');
+          }
+          if (!dcsColumnNames.includes('opening_session_by')) {
+            db.run('ALTER TABLE daily_cash_summaries ADD COLUMN opening_session_by TEXT');
+          }
+          if (!dcsColumnNames.includes('opening_session_at')) {
+            db.run('ALTER TABLE daily_cash_summaries ADD COLUMN opening_session_at DATETIME');
           }
         }
       });

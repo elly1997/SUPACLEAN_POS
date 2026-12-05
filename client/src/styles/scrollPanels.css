@@ -49,7 +49,7 @@
 
 /* Subtle active cue so cashiers know which pane owns the wheel */
 .scroll-panel.is-scroll-active {
-  box-shadow: inset 0 0 0 1px rgba(0, 122, 255, 0.22);
+  box-shadow: inset 0 0 0 1px var(--focus-ring-color);
 }
 
 [data-theme="dark"] .scroll-panel.is-scroll-active {

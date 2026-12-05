@@ -181,7 +181,7 @@ function getPool() {
   return dbPool;
 }
 
-module.exports = {
+const postgresQuery = {
   all,
   get,
   run,
@@ -190,3 +190,7 @@ module.exports = {
   convertQuery,
   pool: dbPool
 };
+
+module.exports = process.env.DATABASE_URL
+  ? postgresQuery
+  : require('./query.sqlite');

@@ -3,32 +3,33 @@ const router = express.Router();
 const db = require('../database/query');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { requireAnyPermission } = require('../middleware/permissions');
-const { getYearTokens, currentYearEat } = require('../utils/loyaltyYear');
+const { getYearPoints, currentYearEat } = require('../utils/loyaltyYear');
+const { LOYALTY_POINT_EARN_SPEND_TSH, LOYALTY_POINT_VALUE_TSH } = require('../utils/loyaltyConfig');
 
 router.use(authenticate);
 
 /**
- * Supaclean tokens (loyalty wallet unit):
- * - Earn 1 whole token per TSh 20,000 paid cash on a single receipt (not pooled across receipts)
- * - Multiples count: TSh 40,000 = 2 tokens; remainder below 20,000 does not earn (no decimals)
+ * Supaclean loyalty points:
+ * - Earn 1 whole point per TSh 20,000 paid cash on a single receipt (not pooled across receipts)
+ * - Multiples count: TSh 40,000 = 2 points; remainder below 20,000 does not earn (no decimals)
  * - Cash only (payment_method = cash); awarded on collect + paid_full
- * - Redeem any whole number of tokens; 1 token = TSh 500. The cashier/manager states the value
+ * - Redeem any whole number of points; 1 point = TSh 500. The cashier/manager states the value
  *   (receipt discount, pickup/delivery cost, or another service's price) and the wallet must cover it.
- * - Every wallet resets to 0 tokens (and Bronze) on 1 Jan — see utils/loyaltyRollover.js
+ * - Available points and tier progress reset to 0 / Bronze on 1 Jan — see utils/loyaltyRollover.js
  */
 const LOYALTY_CONFIG = {
-  unitLabel: 'token',
-  unitLabelPlural: 'tokens',
-  pointsPerTSh: 1 / 20000,
-  minSpendForPoint: 20000,
+  unitLabel: 'point',
+  unitLabelPlural: 'points',
+  pointsPerTSh: 1 / LOYALTY_POINT_EARN_SPEND_TSH,
+  minSpendForPoint: LOYALTY_POINT_EARN_SPEND_TSH,
   minRedeemPoints: 1,
   pointsPerRedemption: 1,
-  redemptionValueTSh: 500,
+  redemptionValueTSh: LOYALTY_POINT_VALUE_TSH,
   /** Discount may cover the full ticket; never more than subtotal. */
   maxRedeemPercentOfSubtotal: 1,
   partnerEarnRate: 0.5,
   defaultBrand: 'supaclean_laundry',
-  // Lifetime tokens: Bronze → Silver at 51, Gold at 86 (+35), Platinum at 136 (+50).
+  // Annual tier points: Bronze → Silver at 51, Gold at 86 (+35), Platinum at 136 (+50).
   tiers: {
     Bronze: { minPoints: 0, multiplier: 1 },
     Silver: { minPoints: 51, multiplier: 1.1 },
@@ -174,22 +175,27 @@ router.get('/customer/:customerId', async (req, res) => {
       loyalty = { ...loyalty, tier };
     }
     const { next_tier, points_to_next_tier } = nextTierInfo(lifetime, tier);
-    const yearTokens = await getYearTokens(db, customerId).catch(() => 0);
+    const yearPoints = await getYearPoints(db, customerId).catch(() => 0);
 
     res.json({
       customer_id: parseInt(customerId, 10),
       current_points: current,
       lifetime_points: lifetime,
+      year_points: yearPoints,
+      point_value_tsh: LOYALTY_CONFIG.redemptionValueTSh,
+      min_redeem_points: LOYALTY_CONFIG.minRedeemPoints,
+      tier_points_this_year: lifetime,
+      points_earned_this_year: yearPoints,
+      earn_rule: `Base: 1 whole point per TSh ${LOYALTY_CONFIG.minSpendForPoint.toLocaleString()} cash collected on a single receipt (e.g. 40,000 = 2; no decimals); tier multipliers and upgrade bonuses may add points.`,
+      redeem_rule: `Any whole number of points · 1 point = TSh ${LOYALTY_CONFIG.redemptionValueTSh.toLocaleString()} · available points and tier progress reset on 1 Jan`,
       current_tokens: current,
       lifetime_tokens: lifetime,
-      year_tokens: yearTokens,
+      year_tokens: yearPoints,
       year: currentYearEat(),
       resets_on: `${currentYearEat() + 1}-01-01`,
       redeem_purposes: REDEEM_PURPOSES,
       token_value_tsh: LOYALTY_CONFIG.redemptionValueTSh,
       min_redeem_tokens: LOYALTY_CONFIG.minRedeemPoints,
-      earn_rule: `1 whole token per TSh ${LOYALTY_CONFIG.minSpendForPoint.toLocaleString()} paid cash on a single receipt (e.g. 40,000 = 2; no decimals)`,
-      redeem_rule: `Any whole number of tokens · 1 token = TSh ${LOYALTY_CONFIG.redemptionValueTSh.toLocaleString()} · tokens reset to 0 on 1 Jan`,
       unit: LOYALTY_CONFIG.unitLabelPlural,
       tier,
       next_tier,
@@ -250,9 +256,9 @@ const REDEEM_PURPOSES = {
 };
 
 /**
- * Redeem tokens. The cashier/manager states the VALUE (TSh) being covered — a discount, the
+ * Redeem loyalty points. The cashier/manager states the VALUE (TSh) being covered — a discount, the
  * pickup/delivery cost, or the price of another service — and we check the wallet can cover it.
- *   tokens needed = ceil(value / 500)
+ *   points needed = ceil(value / 500)
  * purpose:
  *   discount — receipt is discounted by `valueTSh` (value is capped at the receipt subtotal)
  *   service  — receipt line for that service is covered (discounted) by `valueTSh`
@@ -291,9 +297,9 @@ router.post('/redeem', requireAnyPermission('canManageOrders', 'canManageCash'),
     return res.status(400).json({
       error:
         purpose === 'delivery'
-          ? 'Enter the pickup/delivery cost (TSh) to redeem tokens against.'
+          ? 'Enter the pickup/delivery cost (TSh) to redeem loyalty points against.'
           : purpose === 'service'
-            ? 'Enter the service price (TSh) to cover with tokens.'
+            ? 'Enter the service price (TSh) to cover with loyalty points.'
             : 'Enter the discount amount (TSh).',
     });
   }
@@ -315,22 +321,24 @@ router.post('/redeem', requireAnyPermission('canManageOrders', 'canManageCash'),
       }
     }
 
-    const tokensNeeded = Math.ceil(value / unit);
+    const pointsNeeded = Math.ceil(value / unit);
     const maxAffordableValue = available * unit;
 
-    if (tokensNeeded < LOYALTY_CONFIG.minRedeemPoints) {
+    if (pointsNeeded < LOYALTY_CONFIG.minRedeemPoints) {
       return res.status(400).json({
-        error: `Minimum ${LOYALTY_CONFIG.minRedeemPoints} token(s) (TSh ${(LOYALTY_CONFIG.minRedeemPoints * unit).toLocaleString()}) per redemption.`,
+        error: `Minimum ${LOYALTY_CONFIG.minRedeemPoints} loyalty point(s) (TSh ${(LOYALTY_CONFIG.minRedeemPoints * unit).toLocaleString()}) per redemption.`,
       });
     }
 
-    if (tokensNeeded > available) {
+    if (pointsNeeded > available) {
       const label =
         purpose === 'delivery' ? 'the pickup/delivery cost' : purpose === 'service' ? 'this service' : 'this discount';
       return res.status(400).json({
-        error: `Not enough tokens for ${label}: TSh ${value.toLocaleString()} needs ${tokensNeeded} token(s) but the customer has ${available} (worth TSh ${maxAffordableValue.toLocaleString()}).`,
+        error: `Not enough loyalty points for ${label}: TSh ${value.toLocaleString()} needs ${pointsNeeded} point(s) but the customer has ${available} (worth TSh ${maxAffordableValue.toLocaleString()}).`,
         code: 'insufficient_tokens',
-        tokens_needed: tokensNeeded,
+        points_needed: pointsNeeded,
+        points_available: available,
+        tokens_needed: pointsNeeded,
         tokens_available: available,
         max_value_tsh: maxAffordableValue,
       });
@@ -340,9 +348,12 @@ router.post('/redeem', requireAnyPermission('canManageOrders', 'canManageCash'),
     const quote = {
       purpose,
       value_tsh: value,
-      tokens_needed: tokensNeeded,
+      points_needed: pointsNeeded,
+      points_available: available,
+      points_after: available - pointsNeeded,
+      tokens_needed: pointsNeeded,
       tokens_available: available,
-      tokens_after: available - tokensNeeded,
+      tokens_after: available - pointsNeeded,
       receipt_discount: receiptDiscount,
     };
 
@@ -356,24 +367,24 @@ router.post('/redeem', requireAnyPermission('canManageOrders', 'canManageCash'),
        SET current_points = current_points - ?, updated_at = CURRENT_TIMESTAMP
        WHERE customer_id = ? AND current_points >= ?
        RETURNING current_points`,
-      [tokensNeeded, customerId, tokensNeeded]
+      [pointsNeeded, customerId, pointsNeeded]
     );
     if (!updated) {
       return res.status(409).json({
-        error: 'Tokens changed while redeeming — refresh and try again.',
+        error: 'Loyalty points changed while redeeming — refresh and try again.',
         code: 'insufficient_tokens',
       });
     }
     const newPoints = Number(updated.current_points) || 0;
 
     const noteText = note ? String(note).trim().slice(0, 120) : '';
-    const description = `${REDEEM_PURPOSES[purpose]}: ${tokensNeeded} token(s) for TSh ${value.toLocaleString()}${noteText ? ` — ${noteText}` : ''}`;
+    const description = `${REDEEM_PURPOSES[purpose]}: ${pointsNeeded} loyalty point(s) for TSh ${value.toLocaleString()}${noteText ? ` — ${noteText}` : ''}`;
 
     await insertLoyaltyTx({
       customerId,
       orderId: orderId || null,
       transactionType: 'redeemed',
-      points: -tokensNeeded,
+      points: -pointsNeeded,
       description,
       balanceAfter: newPoints,
       redeemPurpose: purpose,
@@ -382,15 +393,15 @@ router.post('/redeem', requireAnyPermission('canManageOrders', 'canManageCash'),
 
     res.json({
       ...quote,
-      points_redeemed: tokensNeeded,
-      tokens_redeemed: tokensNeeded,
+      points_redeemed: pointsNeeded,
+      tokens_redeemed: pointsNeeded,
       current_points: newPoints,
       current_tokens: newPoints,
       discount_amount: receiptDiscount,
       message:
         purpose === 'delivery'
-          ? `Free pickup/delivery (TSh ${value.toLocaleString()}) covered with ${tokensNeeded} token(s)`
-          : `TSh ${value.toLocaleString()} ${purpose === 'service' ? 'service cover' : 'discount'} applied with ${tokensNeeded} token(s)`,
+          ? `Free pickup/delivery (TSh ${value.toLocaleString()}) covered with ${pointsNeeded} loyalty point(s)`
+          : `TSh ${value.toLocaleString()} ${purpose === 'service' ? 'service cover' : 'discount'} applied with ${pointsNeeded} loyalty point(s)`,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -415,11 +426,14 @@ router.get('/tiers', (req, res) => {
     upgradeBonus: LOYALTY_CONFIG.upgradeBonus,
     unit: LOYALTY_CONFIG.unitLabelPlural,
     earn: {
+      pointsPerTSh: LOYALTY_CONFIG.pointsPerTSh,
+      minSpendForPoint: LOYALTY_CONFIG.minSpendForPoint,
       tokensPerTSh: LOYALTY_CONFIG.pointsPerTSh,
       minSpendForToken: LOYALTY_CONFIG.minSpendForPoint,
-      rule: `1 whole token per TSh ${LOYALTY_CONFIG.minSpendForPoint.toLocaleString()} paid cash on a single receipt (e.g. 40,000 = 2; no decimals)`,
+      rule: `1 whole point per TSh ${LOYALTY_CONFIG.minSpendForPoint.toLocaleString()} paid cash on a single receipt (e.g. 40,000 = 2; no decimals), plus tier multipliers and upgrade bonuses`,
       basis: 'paid_cash',
       scope: 'single_receipt',
+      wholePointsOnly: true,
       wholeTokensOnly: true,
     },
     redeem: {
@@ -427,9 +441,10 @@ router.get('/tiers', (req, res) => {
       minTokens: LOYALTY_CONFIG.minRedeemPoints,
       pointsPerBlock: LOYALTY_CONFIG.pointsPerRedemption,
       valuePerBlockTSh: LOYALTY_CONFIG.redemptionValueTSh,
+      valuePerPointTSh: LOYALTY_CONFIG.redemptionValueTSh,
       valuePerTokenTSh: LOYALTY_CONFIG.redemptionValueTSh,
       maxPercentOfSubtotal: LOYALTY_CONFIG.maxRedeemPercentOfSubtotal,
-      rule: `Any whole number of tokens · 1 token = TSh ${LOYALTY_CONFIG.redemptionValueTSh.toLocaleString()} · tokens reset to 0 on 1 Jan`,
+      rule: `Any whole number of points · 1 point = TSh ${LOYALTY_CONFIG.redemptionValueTSh.toLocaleString()} · available points and tier progress reset on 1 Jan`,
     },
   });
 });
@@ -526,7 +541,7 @@ router.post('/partner-grant', requireRole('admin'), async (req, res) => {
 
 /**
  * Sum cash payments for one receipt's order line(s).
- * Tokens earn only on paid cash for that receipt — never pooled across receipts.
+ * Points earn only on paid cash for that receipt — never pooled across receipts.
  */
 async function sumPaidCashForOrders(orderIds, receiptNumber = null) {
   const ids = (orderIds || []).map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0);
@@ -572,8 +587,8 @@ async function sumPaidCashForOrders(orderIds, receiptNumber = null) {
 }
 
 /**
- * Award tokens on collection for one receipt only. Idempotent per order_id.
- * Earn base = floor(that_receipt_paid_cash / 20000) — whole tokens only, no decimals, no cross-receipt carry.
+ * Award points on collection for one receipt only. Idempotent per order_id.
+ * Earn base = floor(that_receipt_paid_cash / 20000) — whole points only, no decimals, no cross-receipt carry.
  * Fetch loyalty BEFORE tier multiplier.
  */
 async function awardPointsOnCollection(customerId, orderId, orderAmount, options = {}) {
@@ -668,7 +683,7 @@ async function awardPointsOnCollection(customerId, orderId, orderAmount, options
       orderId: orderId || null,
       transactionType: 'earned',
       points: pointsEarned,
-      description: `Tokens earned from TSh ${Math.round(cashPaid).toLocaleString()} paid cash`,
+      description: `Loyalty points earned from TSh ${Math.round(cashPaid).toLocaleString()} paid cash`,
       balanceAfter: newCurrentPoints - (tierUpgradeBonus || 0),
       brand,
       earnSource,

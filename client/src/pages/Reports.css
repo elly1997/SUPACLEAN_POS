@@ -99,7 +99,7 @@
   margin: 0 0 16px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(59, 130, 246, 0.06);
+  background: var(--primary-light);
   border-left: 3px solid var(--primary-color);
 }
 
@@ -116,7 +116,7 @@
   background: rgba(28, 28, 30, 0.75);
 }
 .reports-panel--today {
-  border-left: 4px solid #3b82f6;
+  border-left: 4px solid var(--primary-color);
 }
 .reports-panel-heading {
   margin: 0 0 14px;
@@ -266,7 +266,7 @@
   color: var(--text-muted);
 }
 .reports-kpi--revenue {
-  border-top: 3px solid #3b82f6;
+  border-top: 3px solid var(--primary-color);
 }
 .reports-kpi--expense {
   border-top: 3px solid #ef4444;
@@ -411,7 +411,7 @@
 }
 
 .reports-panel--sales {
-  border-left: 4px solid #3b82f6;
+  border-left: 4px solid var(--primary-color);
 }
 .reports-panel--services {
   border-left: 4px solid #d946ef;
@@ -982,8 +982,8 @@
 }
 
 .report-total-card.revenue .report-total-value { color: var(--primary-color); }
-.report-total-card.expenses .report-total-value { color: #f44336; }
-.report-total-card.profit .report-total-value { color: #4caf50; }
+.report-total-card.expenses .report-total-value { color: var(--danger-color); }
+.report-total-card.profit .report-total-value { color: var(--success-color); }
 
 .report-total-label {
   font-size: 13px;
@@ -1094,8 +1094,8 @@
   color: var(--text-secondary);
   margin: 0 0 14px;
   padding: 12px 14px;
-  background: rgba(59, 130, 246, 0.08);
-  border: 1px solid rgba(59, 130, 246, 0.25);
+  background: var(--primary-light);
+  border: 1px solid var(--primary-color);
   border-radius: var(--radius-md, 8px);
   line-height: 1.45;
 }
@@ -1105,8 +1105,8 @@
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(34, 197, 94, 0.15);
-  color: #15803d;
+  background: var(--success-light);
+  color: var(--success-color);
 }
 .reports-pending-pill {
   display: inline-block;
@@ -1245,8 +1245,8 @@
 }
 
 .reports-alert--info {
-  background: rgba(0, 122, 255, 0.1);
-  border-color: rgba(0, 122, 255, 0.25);
+  background: var(--primary-light);
+  border-color: var(--primary-color);
   color: var(--text-primary);
 }
 

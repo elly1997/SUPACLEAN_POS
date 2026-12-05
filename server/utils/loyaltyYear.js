@@ -1,10 +1,10 @@
 /**
- * Yearly token counter (calendar year, Africa/Dar_es_Salaam, EAT = UTC+3).
+ * Yearly loyalty-point counter (calendar year, Africa/Dar_es_Salaam, EAT = UTC+3).
  *
- * "Tokens this year" = tokens EARNED since 1 Jan 00:00 EAT (net of void reversals).
+ * "Points earned this year" = points earned since 1 Jan 00:00 EAT (net of void reversals).
  * It is derived from loyalty_transactions, so it rolls back to 0 automatically when a
- * new year begins — no cron job or reset script, and the redeemable wallet balance
- * (current_points) and lifetime tier points are never touched.
+ * new year begins — no cron job or reset script. The separate available balance and
+ * tier progress are reset by loyaltyRollover.js.
  */
 const EAT_OFFSET_HOURS = 3;
 
@@ -19,10 +19,10 @@ function yearStartIso(year = currentYearEat()) {
 }
 
 /**
- * Scalar SQL subquery: tokens earned this year for the customer id expression
+ * Scalar SQL subquery: loyalty points earned this year for the customer id expression
  * (e.g. 'c.id' or 'o.customer_id'). Safe to inline — value is generated, not user input.
  */
-function sqlYearTokens(customerIdExpr) {
+function sqlYearPoints(customerIdExpr) {
   const start = yearStartIso().replace('T', ' ').replace('Z', '+00');
   return `COALESCE((
     SELECT GREATEST(SUM(lt_y.points), 0)
@@ -33,9 +33,16 @@ function sqlYearTokens(customerIdExpr) {
   ), 0)`;
 }
 
-async function getYearTokens(db, customerId) {
-  const row = await db.get(`SELECT ${sqlYearTokens('?')} AS year_tokens`, [customerId]);
-  return Math.max(0, Number(row?.year_tokens) || 0);
+async function getYearPoints(db, customerId) {
+  const row = await db.get(`SELECT ${sqlYearPoints('?')} AS year_points`, [customerId]);
+  return Math.max(0, Number(row?.year_points) || 0);
 }
 
-module.exports = { currentYearEat, yearStartIso, sqlYearTokens, getYearTokens };
+module.exports = {
+  currentYearEat,
+  yearStartIso,
+  sqlYearPoints,
+  getYearPoints,
+  sqlYearTokens: sqlYearPoints,
+  getYearTokens: getYearPoints,
+};

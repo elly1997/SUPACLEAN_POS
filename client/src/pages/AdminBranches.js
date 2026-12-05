@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { Building2, LockKeyhole, Pencil, Plus, Save, Settings2, UsersRound } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/useToast';
 import {
@@ -12,6 +13,7 @@ import {
   downloadAuditExport,
 } from '../api/api';
 import Loader from '../components/Loader';
+import AppIcon from '../components/AppIcon';
 import { clearBrandSettingsCache } from '../utils/brandSettings';
 import './AdminBranches.css';
 
@@ -493,19 +495,19 @@ const AdminBranches = () => {
           className={activeTab === 'branches' ? 'active' : ''}
           onClick={() => setActiveTab('branches')}
         >
-          🏢 Branches ({branches.length})
+          <AppIcon icon={Building2} size={16} /> Branches ({branches.length})
         </button>
         <button 
           className={activeTab === 'users' ? 'active' : ''}
           onClick={() => setActiveTab('users')}
         >
-          👥 Users ({users.length})
+          <AppIcon icon={UsersRound} size={16} /> Users ({users.length})
         </button>
         <button 
           className={activeTab === 'settings' ? 'active' : ''}
           onClick={() => setActiveTab('settings')}
         >
-          ⚙️ Settings
+          <AppIcon icon={Settings2} size={16} /> Settings
         </button>
       </div>
 
@@ -520,7 +522,7 @@ const AdminBranches = () => {
                 setShowBranchForm(true);
               }}
             >
-              ➕ Add Branch
+              <><AppIcon icon={Plus} size={16} /> Add branch</>
             </button>
           </div>
 
@@ -533,7 +535,7 @@ const AdminBranches = () => {
             }}>
               <div className="modal-content" onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
-                  <h3>{editingBranch ? '✏️ Edit Branch' : '➕ Create New Branch'}</h3>
+                  <h3><AppIcon icon={editingBranch ? Pencil : Plus} size={17} /> {editingBranch ? 'Edit branch' : 'Create new branch'}</h3>
                   {editingBranch && (
                     <div className="modal-subtitle">{editingBranch.name}</div>
                   )}
@@ -655,7 +657,7 @@ const AdminBranches = () => {
                     <td>{branch.phone || '—'}</td>
                     <td>
                       <span className={branch.is_active ? 'status-active' : 'status-inactive'}>
-                        {branch.is_active ? '✅ Active' : '❌ Inactive'}
+                        {branch.is_active ? 'Active' : 'Inactive'}
                       </span>
                     </td>
                     <td>
@@ -673,7 +675,7 @@ const AdminBranches = () => {
                           onClick={() => handleManageFeatures(branch)}
                           title="Manage Branch Privileges"
                         >
-                          Privileges
+                          <><AppIcon icon={LockKeyhole} size={15} /> Privileges</>
                         </button>
                       </div>
                     </td>
@@ -718,7 +720,7 @@ const AdminBranches = () => {
                 setShowUserForm(true);
               }}
             >
-              ➕ Add User
+              <><AppIcon icon={Plus} size={16} /> Add user</>
             </button>
           </div>
 
@@ -748,7 +750,7 @@ const AdminBranches = () => {
                     <td>{user.branch_name ? `${user.branch_code} - ${user.branch_name}` : 'N/A (Admin)'}</td>
                     <td>
                       <span className={user.is_active ? 'status-active' : 'status-inactive'}>
-                        {user.is_active ? '✅ Active' : '❌ Inactive'}
+                        {user.is_active ? 'Active' : 'Inactive'}
                       </span>
                     </td>
                     <td>{user.last_login ? new Date(user.last_login).toLocaleDateString() : 'Never'}</td>
@@ -1005,7 +1007,7 @@ const AdminBranches = () => {
         }}>
           <div className="modal-content features-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h3>🔐 Manage Privileges - {editingBranchFeatures.name}</h3>
+              <h3><AppIcon icon={LockKeyhole} size={17} /> Manage privileges — {editingBranchFeatures.name}</h3>
               <div className="modal-subtitle">Enable or disable features for this branch</div>
             </div>
             <form onSubmit={handleSaveFeatures}>
@@ -1045,7 +1047,7 @@ const AdminBranches = () => {
                   Cancel
                 </button>
                 <button type="submit" className="btn-primary">
-                  💾 Save Privileges
+                  <><AppIcon icon={Save} size={16} /> Save privileges</>
                 </button>
               </div>
             </form>
@@ -1063,7 +1065,7 @@ const AdminBranches = () => {
         >
           <div className="modal-content">
             <div className="modal-header">
-              <h3 id="user-form-title">{editingUser ? '✏️ Edit User' : '➕ Create New User'}</h3>
+              <h3 id="user-form-title"><AppIcon icon={editingUser ? Pencil : Plus} size={17} /> {editingUser ? 'Edit user' : 'Create new user'}</h3>
               {editingUser && (
                 <div className="modal-subtitle">{editingUser.full_name}</div>
               )}
