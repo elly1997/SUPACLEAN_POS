@@ -3,34 +3,51 @@ const QRCode = require('qrcode');
 const db = require('../database/query');
 
 /**
- * Parse receipt strings such as "UH 1-17-6", "1-17-6", or legacy "15-15-03 (26)".
+ * Parse receipt strings such as "UH 1-17-6-26", "UH 1-17-6", "1-17-6-26", "1-17-6", or legacy "15-15-03 (26)".
  */
 function parseReceiptNumber(receiptNumber) {
-  const strippedYear = String(receiptNumber || '')
-    .trim()
-    .replace(/\s*\(\d{2}\)\s*$/, '')
-    .trim();
-  const prefixed = strippedYear.match(/^([A-Za-z0-9]{2,10})\s+(\d+)-(\d{1,2})-(\d{1,2})$/);
+  const raw = String(receiptNumber || '').trim();
+  const parenYearMatch = raw.match(/\s*\((\d{2})\)\s*$/);
+  const strippedYear = raw.replace(/\s*\(\d{2}\)\s*$/, '').trim();
+  const prefixed = strippedYear.match(/^([A-Za-z0-9]{2,10})\s+(\d+)-(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?$/);
   if (prefixed) {
+    const yearStr = prefixed[5] || (parenYearMatch ? parenYearMatch[1] : null);
+    const year2 = yearStr ? String(yearStr).slice(-2) : null;
+    const coreBase = `${prefixed[2]}-${prefixed[3]}-${prefixed[4]}`;
     return {
       prefix: prefixed[1].toUpperCase(),
       sequence: parseInt(prefixed[2], 10),
       day: parseInt(prefixed[3], 10),
       month: parseInt(prefixed[4], 10),
-      core: `${prefixed[2]}-${prefixed[3]}-${prefixed[4]}`,
+      year: year2 ? parseInt(year2, 10) : null,
+      core: year2 ? `${coreBase}-${year2}` : coreBase,
     };
   }
-  const plain = strippedYear.match(/^(\d+)-(\d{1,2})-(\d{1,2})$/);
+  const plain = strippedYear.match(/^(\d+)-(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?$/);
   if (plain) {
+    const yearStr = plain[4] || (parenYearMatch ? parenYearMatch[1] : null);
+    const year2 = yearStr ? String(yearStr).slice(-2) : null;
+    const coreBase = `${plain[1]}-${plain[2]}-${plain[3]}`;
     return {
       prefix: null,
       sequence: parseInt(plain[1], 10),
       day: parseInt(plain[2], 10),
       month: parseInt(plain[3], 10),
-      core: `${plain[1]}-${plain[2]}-${plain[3]}`,
+      year: year2 ? parseInt(year2, 10) : null,
+      core: year2 ? `${coreBase}-${year2}` : coreBase,
     };
   }
-  return { prefix: null, sequence: null, day: null, month: null, core: strippedYear };
+  return { prefix: null, sequence: null, day: null, month: null, year: null, core: strippedYear };
+}
+
+function formatYear2(year) {
+  if (year == null || year === '') return null;
+  const s = String(year).trim();
+  if (/^\d{4}$/.test(s)) return s.slice(-2);
+  if (/^\d{2}$/.test(s)) return s;
+  const n = parseInt(s, 10);
+  if (Number.isFinite(n) && n >= 0) return String(n % 100).padStart(2, '0');
+  return null;
 }
 
 function buildPrefixedReceiptNumber(prefix, sequence, day, month) {
@@ -61,27 +78,37 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
   const runner = queryClient || db;
   const targetDay = parseInt(day, 10);
   const targetMonth = parseInt(month, 10);
+  const suffixUnpadded = `%-${targetDay}-${targetMonth}`;
+  const suffixPadded = `%-${String(targetDay).padStart(2, '0')}-${String(targetMonth).padStart(2, '0')}`;
   let rows;
   if (branchId != null) {
     const result = queryClient
       ? await queryClient.query(
-          'SELECT receipt_number FROM orders WHERE branch_id = $1 AND DATE(order_date) = $2::date',
-          [branchId, dateStr]
+          `SELECT receipt_number FROM orders
+           WHERE branch_id = $1
+             AND (DATE(order_date) = $2::date OR receipt_number LIKE $3 OR receipt_number LIKE $4)`,
+          [branchId, dateStr, suffixUnpadded, suffixPadded]
         )
       : await runner.all(
-          'SELECT receipt_number FROM orders WHERE branch_id = ? AND DATE(order_date) = ?',
-          [branchId, dateStr]
+          `SELECT receipt_number FROM orders
+           WHERE branch_id = ?
+             AND (DATE(order_date) = ? OR receipt_number LIKE ? OR receipt_number LIKE ?)`,
+          [branchId, dateStr, suffixUnpadded, suffixPadded]
         );
     rows = queryClient ? result.rows : result;
   } else {
     const result = queryClient
       ? await queryClient.query(
-          'SELECT receipt_number FROM orders WHERE branch_id IS NULL AND DATE(order_date) = $1::date',
-          [dateStr]
+          `SELECT receipt_number FROM orders
+           WHERE branch_id IS NULL
+             AND (DATE(order_date) = $1::date OR receipt_number LIKE $2 OR receipt_number LIKE $3)`,
+          [dateStr, suffixUnpadded, suffixPadded]
         )
       : await runner.all(
-          'SELECT receipt_number FROM orders WHERE branch_id IS NULL AND DATE(order_date) = ?',
-          [dateStr]
+          `SELECT receipt_number FROM orders
+           WHERE branch_id IS NULL
+             AND (DATE(order_date) = ? OR receipt_number LIKE ? OR receipt_number LIKE ?)`,
+          [dateStr, suffixUnpadded, suffixPadded]
         );
     rows = queryClient ? result.rows : result;
   }
@@ -98,7 +125,39 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
 }
 
 /**
+ * Check whether a receipt_number already exists in orders (case-insensitive, trimmed).
+ * Returns { exists, customer_id, branch_id, receipt_number } or { exists: false }.
+ */
+async function findExistingReceiptOwner(receiptNumber, queryClient = null) {
+  const cleaned = String(receiptNumber || '').trim();
+  if (!cleaned) return { exists: false };
+  if (queryClient) {
+    const res = await queryClient.query(
+      `SELECT receipt_number, customer_id, branch_id
+       FROM orders
+       WHERE UPPER(TRIM(receipt_number)) = UPPER($1)
+       ORDER BY id ASC
+       LIMIT 1`,
+      [cleaned]
+    );
+    const row = res.rows[0];
+    return row ? { exists: true, ...row } : { exists: false };
+  }
+  const row = await db.get(
+    `SELECT receipt_number, customer_id, branch_id
+     FROM orders
+     WHERE UPPER(TRIM(receipt_number)) = UPPER(?)
+     ORDER BY id ASC
+     LIMIT 1`,
+    [cleaned]
+  );
+  return row ? { exists: true, ...row } : { exists: false };
+}
+
+/**
  * Atomically allocate the next receipt sequence for a branch and calendar day.
+ * Guarantees the resulting receipt_number does not collide with any existing order
+ * (including prior years with the same DD-MM).
  * @param {import('pg').PoolClient} [txClient] When provided, runs inside caller's transaction.
  */
 async function allocateBranchReceiptSequence(branchId, prefix, day, month, dateStr, txClient = null) {
@@ -122,7 +181,17 @@ async function allocateBranchReceiptSequence(branchId, prefix, day, month, dateS
       const maxFromOrders = await getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dateStr, client);
       current = Math.max(current, maxFromOrders);
     }
-    const nextSeq = current + 1;
+    let nextSeq = current + 1;
+    // Guard against any existing receipt collision across all years/branches
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const candidate =
+        prefix && branchId != null
+          ? buildPrefixedReceiptNumber(prefix, nextSeq, day, month)
+          : `${nextSeq}-${parseInt(day, 10)}-${parseInt(month, 10)}`;
+      const existing = await findExistingReceiptOwner(candidate, client);
+      if (!existing.exists) break;
+      nextSeq += 1;
+    }
     await client.query(
       `UPDATE branch_receipt_sequences
        SET last_seq = $1, updated_at = CURRENT_TIMESTAMP
@@ -167,7 +236,7 @@ async function normalizeReceiptNumberForBranch(receiptId, branchId, prefixOverri
       ? prefixOverride
       : await getBranchReceiptPrefix(branchId);
   const parsed = parseReceiptNumber(raw);
-  if (!parsed.core || !/^\d+-\d{1,2}-\d{1,2}$/.test(parsed.core)) {
+  if (!parsed.core || !/^\d+-\d{1,2}-\d{1,2}(-\d{2})?$/.test(parsed.core)) {
     return { ok: false, error: `Invalid receipt format: ${raw}` };
   }
   if (!prefix) {
@@ -180,11 +249,11 @@ async function normalizeReceiptNumberForBranch(receiptId, branchId, prefixOverri
         error: `Receipt prefix "${parsed.prefix}" does not match branch prefix "${prefix}"`,
       };
     }
-    return { ok: true, receiptNumber: buildPrefixedReceiptNumber(parsed.prefix, parsed.sequence, parsed.day, parsed.month) };
+    return { ok: true, receiptNumber: buildPrefixedReceiptNumber(parsed.prefix, parsed.sequence, parsed.day, parsed.month, parsed.year) };
   }
   return {
     ok: true,
-    receiptNumber: buildPrefixedReceiptNumber(prefix, parsed.sequence, parsed.day, parsed.month),
+    receiptNumber: buildPrefixedReceiptNumber(prefix, parsed.sequence, parsed.day, parsed.month, parsed.year),
   };
 }
 
@@ -440,4 +509,5 @@ module.exports = {
   normalizeReceiptNumberForBranch,
   formatBranchReceiptLine,
   allocateBranchReceiptSequence,
+  findExistingReceiptOwner,
 };

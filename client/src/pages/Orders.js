@@ -2027,7 +2027,14 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                     <LoyaltyBadge tier={receiptGroup.tier} points={receiptGroup.current_points} />
                   </p>
                   {renderCustomerPhoneCell(receiptGroup)}
-                  <p>{itemCount} line(s) · TSh {receiptGroup.total_amount.toLocaleString()}</p>
+                  <p>
+                    {itemCount} line(s) · TSh {receiptGroup.total_amount.toLocaleString()}
+                    {receiptGroup.order_date && !Number.isNaN(new Date(receiptGroup.order_date).getTime()) && (
+                      <span style={{ color: 'var(--text-secondary)', marginLeft: '6px' }}>
+                        · {new Date(receiptGroup.order_date).getFullYear()}
+                      </span>
+                    )}
+                  </p>
                   <p>{balance > 0 ? <span style={{ color: 'var(--warning-color)', fontWeight: 'bold' }}>Balance TSh {balance.toLocaleString()}</span> : <span style={{ color: 'var(--success-color)' }}>Paid</span>}</p>
                   <p style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>Est: {formatDateTime(receiptGroup.estimated_collection_date)}</p>
                 </div>

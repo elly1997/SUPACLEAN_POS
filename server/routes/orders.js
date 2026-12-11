@@ -14,6 +14,7 @@ const {
   normalizeReceiptNumberForBranch,
   allocateBranchReceiptSequence,
   generateReceiptNumberAsync,
+  findExistingReceiptOwner,
 } = require('../utils/receipt');
 const {
   generateOrderReceiptSms,
@@ -1133,7 +1134,8 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
     const finalOrderDateIso = parsedOrderDate.toISOString();
     const dateStr =
       getBusinessYmdForInstant(parsedOrderDate) || moment(parsedOrderDate).format('YYYY-MM-DD');
-    const [, month, day] = dateStr.split('-');
+    const [yearFull, month, day] = dateStr.split('-');
+    const year2 = String(yearFull || '').slice(-2);
 
     const orderBranchId =
       req.user.role === 'admin'
@@ -1215,7 +1217,16 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
 
     const trimmedManual = String(manualReceipt || '').trim();
     let sharedReceiptNumber = trimmedManual || null;
-    if (!sharedReceiptNumber) {
+    if (sharedReceiptNumber) {
+      const existingOwner = await findExistingReceiptOwner(sharedReceiptNumber, client);
+      if (existingOwner.exists) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `Duplicate receipt ID "${sharedReceiptNumber}". This receipt ID is already in use — each receipt must have a unique ID for one customer.`,
+          code: 'DUPLICATE_RECEIPT_NUMBER',
+        });
+      }
+    } else {
       const prefix = orderBranchId != null ? await getBranchReceiptPrefix(orderBranchId) : null;
       const sequence = await allocateBranchReceiptSequence(
         orderBranchId,
@@ -1757,8 +1768,15 @@ router.post('/', authenticate, requireBranchAccess(), requirePermission('canCrea
         }
       };
 
-      // If receipt number was provided in request (for batch orders), use it directly
+      // If receipt number was provided in request (for batch orders), reject if it belongs to another customer
       if (receipt_number) {
+        const existingOwner = await findExistingReceiptOwner(receipt_number);
+        if (existingOwner.exists && Number(existingOwner.customer_id) !== Number(customer_id)) {
+          return res.status(409).json({
+            error: `Duplicate receipt ID "${receipt_number}". This receipt ID is already assigned to another customer.`,
+            code: 'DUPLICATE_RECEIPT_NUMBER',
+          });
+        }
         await insertOrder(receipt_number);
       }
       // If receipt number was provided as parameter (for retry), use it
@@ -2478,8 +2496,7 @@ router.post('/upload-stock-excel', authenticate, requireBranchAccess(), requireP
     // Cache branch prefix + existing receipts once (avoids 1–2 DB hits per row → Render 502 timeouts).
     const branchPrefix = await getBranchReceiptPrefix(branchId);
     const existingReceiptRows = await db.all(
-      'SELECT receipt_number FROM orders WHERE branch_id = ?',
-      [branchId]
+      'SELECT receipt_number FROM orders'
     ).catch(() => []);
     const existingReceipts = new Set(
       (existingReceiptRows || []).map((r) => String(r.receipt_number || '').trim().toUpperCase()).filter(Boolean)

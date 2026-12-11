@@ -151,6 +151,18 @@ async function sendSMS(phone, message, options = {}) {
         );
         pendingId = insertResult?.row?.id ?? insertResult?.lastID ?? null;
       } catch (insertErr) {
+        // Unique violation: another request or server instance already claimed this exact
+        // message for this number (see uq_notifications_marketing_once). Do not send.
+        if (insertErr && insertErr.code === '23505') {
+          console.log(`SMS:  SMS skipped (already claimed by another request): ${formattedPhone} key ${dedupeKey}`);
+          return {
+            skip: {
+              success: true,
+              skippedDuplicate: true,
+              message: 'SMS skipped — this message was already sent or is being sent to this number'
+            }
+          };
+        }
         console.error('SMS: failed to create notification record:', insertErr.message);
       }
     }
@@ -505,12 +517,17 @@ const PREFIXED_RECEIPT_RE = /^[A-Za-z0-9]{2,10}\s+\d/;
  * @param {string} receiptNumber - stored receipt number (prefixed or legacy)
  * @param {{ branchId?: number|string|null, branchCode?: string|null, orderId?: number|string|null, customerId?: number|string|null }} [ctx]
  */
+/** Strip trailing -YY year suffix for SMS so messages stay short (e.g. "WP 3-8-12-26" -> "WP 3-8-12"). */
+function stripYearSuffixForSms(label) {
+  return String(label || '').replace(/^((?:[A-Za-z0-9]{2,10}\s+)?\d+-\d{1,2}-\d{1,2})-\d{2,4}$/, '$1');
+}
+
 async function getCustomerReceiptLabel(receiptNumber, ctx = {}) {
   const raw = String(receiptNumber || '').trim();
   if (!raw) return raw;
 
-  // Strips the legacy " (YY)" suffix; keeps an existing branch prefix.
-  const cleaned = formatCustomerReceiptId(raw, null, null);
+  // Strips the legacy " (YY)" suffix and "-YY" year suffix for SMS; keeps branch prefix.
+  const cleaned = stripYearSuffixForSms(formatCustomerReceiptId(raw, null, null));
   if (PREFIXED_RECEIPT_RE.test(cleaned)) return cleaned;
 
   let prefix = ctx.branchCode ? String(ctx.branchCode).trim().toUpperCase() : '';
@@ -537,7 +554,7 @@ async function getCustomerReceiptLabel(receiptNumber, ctx = {}) {
       console.error('SMS receipt label lookup failed:', err?.message || err);
     }
   }
-  return formatCustomerReceiptId(raw, null, prefix || null);
+  return stripYearSuffixForSms(formatCustomerReceiptId(raw, null, prefix || null));
 }
 
 /** Max storage days policy (SMS + business rule reference). */
