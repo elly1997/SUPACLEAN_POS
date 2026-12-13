@@ -202,6 +202,8 @@ async function voidReceiptByNumber(receiptNumber, options = {}) {
       orderIds
     );
 
+    // Free the live receipt ID permanently so it can be reused on a new order.
+    // Keep a unique archived label on the voided rows for audit (VOID#<id> · <original>).
     await client.query(
       convertQuery(
         `UPDATE orders
@@ -211,7 +213,8 @@ async function voidReceiptByNumber(receiptNumber, options = {}) {
              voided_at = CURRENT_TIMESTAMP,
              status = 'voided',
              payment_status = 'voided',
-             paid_amount = 0
+             paid_amount = 0,
+             receipt_number = 'VOID#' || id::text || ' · ' || COALESCE(receipt_number, '')
          WHERE id IN (${placeholders})`,
         [voidReason, voidedBy, ...orderIds]
       ).query,

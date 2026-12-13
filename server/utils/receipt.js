@@ -86,12 +86,14 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
       ? await queryClient.query(
           `SELECT receipt_number FROM orders
            WHERE branch_id = $1
+             AND COALESCE(is_voided, FALSE) = FALSE
              AND (DATE(order_date) = $2::date OR receipt_number LIKE $3 OR receipt_number LIKE $4)`,
           [branchId, dateStr, suffixUnpadded, suffixPadded]
         )
       : await runner.all(
           `SELECT receipt_number FROM orders
            WHERE branch_id = ?
+             AND COALESCE(is_voided, FALSE) = FALSE
              AND (DATE(order_date) = ? OR receipt_number LIKE ? OR receipt_number LIKE ?)`,
           [branchId, dateStr, suffixUnpadded, suffixPadded]
         );
@@ -101,12 +103,14 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
       ? await queryClient.query(
           `SELECT receipt_number FROM orders
            WHERE branch_id IS NULL
+             AND COALESCE(is_voided, FALSE) = FALSE
              AND (DATE(order_date) = $1::date OR receipt_number LIKE $2 OR receipt_number LIKE $3)`,
           [dateStr, suffixUnpadded, suffixPadded]
         )
       : await runner.all(
           `SELECT receipt_number FROM orders
            WHERE branch_id IS NULL
+             AND COALESCE(is_voided, FALSE) = FALSE
              AND (DATE(order_date) = ? OR receipt_number LIKE ? OR receipt_number LIKE ?)`,
           [dateStr, suffixUnpadded, suffixPadded]
         );
@@ -125,7 +129,8 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
 }
 
 /**
- * Check whether a receipt_number already exists in orders (case-insensitive, trimmed).
+ * Check whether a receipt_number already exists on an active (non-voided) order.
+ * Voided receipts do not block reuse of the same ID.
  * Returns { exists, customer_id, branch_id, receipt_number } or { exists: false }.
  */
 async function findExistingReceiptOwner(receiptNumber, queryClient = null) {
@@ -136,6 +141,7 @@ async function findExistingReceiptOwner(receiptNumber, queryClient = null) {
       `SELECT receipt_number, customer_id, branch_id
        FROM orders
        WHERE UPPER(TRIM(receipt_number)) = UPPER($1)
+         AND COALESCE(is_voided, FALSE) = FALSE
        ORDER BY id ASC
        LIMIT 1`,
       [cleaned]
@@ -147,6 +153,7 @@ async function findExistingReceiptOwner(receiptNumber, queryClient = null) {
     `SELECT receipt_number, customer_id, branch_id
      FROM orders
      WHERE UPPER(TRIM(receipt_number)) = UPPER(?)
+       AND COALESCE(is_voided, FALSE) = FALSE
      ORDER BY id ASC
      LIMIT 1`,
     [cleaned]
