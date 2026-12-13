@@ -1216,13 +1216,22 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
     }
 
     const trimmedManual = String(manualReceipt || '').trim();
-    let sharedReceiptNumber = trimmedManual || null;
-    if (sharedReceiptNumber) {
+    let sharedReceiptNumber = null;
+    if (trimmedManual) {
+      // Apply branch prefix so "1-8-12" at Ngusero becomes "GR 1-8-12"
+      // and does not collide with bare "1-8-12" or "UH 1-8-12" at other branches.
+      const prefix = orderBranchId != null ? await getBranchReceiptPrefix(orderBranchId) : null;
+      const norm = await normalizeReceiptNumberForBranch(trimmedManual, orderBranchId, prefix);
+      if (!norm.ok) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ error: norm.error || `Invalid receipt ID: ${trimmedManual}` });
+      }
+      sharedReceiptNumber = norm.receiptNumber;
       const existingOwner = await findExistingReceiptOwner(sharedReceiptNumber, client);
       if (existingOwner.exists) {
         await client.query('ROLLBACK');
         return res.status(409).json({
-          error: `Duplicate receipt ID "${sharedReceiptNumber}". This receipt ID is already in use — each receipt must have a unique ID for one customer.`,
+          error: `Duplicate receipt ID "${sharedReceiptNumber}". This receipt ID is already in use at this branch — each receipt must have a unique ID for one customer.`,
           code: 'DUPLICATE_RECEIPT_NUMBER',
         });
       }
@@ -1768,16 +1777,22 @@ router.post('/', authenticate, requireBranchAccess(), requirePermission('canCrea
         }
       };
 
-      // If receipt number was provided in request (for batch orders), reject if it belongs to another customer
+      // If receipt number was provided in request (for batch orders), normalize with branch prefix first
       if (receipt_number) {
-        const existingOwner = await findExistingReceiptOwner(receipt_number);
+        const prefix = orderBranchId != null ? await getBranchReceiptPrefix(orderBranchId) : null;
+        const norm = await normalizeReceiptNumberForBranch(receipt_number, orderBranchId, prefix);
+        if (!norm.ok) {
+          return res.status(400).json({ error: norm.error || `Invalid receipt ID: ${receipt_number}` });
+        }
+        const normalizedReceipt = norm.receiptNumber;
+        const existingOwner = await findExistingReceiptOwner(normalizedReceipt);
         if (existingOwner.exists && Number(existingOwner.customer_id) !== Number(customer_id)) {
           return res.status(409).json({
-            error: `Duplicate receipt ID "${receipt_number}". This receipt ID is already assigned to another customer.`,
+            error: `Duplicate receipt ID "${normalizedReceipt}". This receipt ID is already assigned to another customer at this branch.`,
             code: 'DUPLICATE_RECEIPT_NUMBER',
           });
         }
-        await insertOrder(receipt_number);
+        await insertOrder(normalizedReceipt);
       }
       // If receipt number was provided as parameter (for retry), use it
       else if (receiptNumberToUse) {
@@ -2493,14 +2508,28 @@ router.post('/upload-stock-excel', authenticate, requireBranchAccess(), requireP
       return res.status(400).json({ error: 'Select a branch to upload stock' });
     }
 
-    // Cache branch prefix + existing receipts once (avoids 1–2 DB hits per row → Render 502 timeouts).
+    // Cache branch prefix + existing receipt owners/amounts (avoids N+1 queries → Render 502 timeouts).
+    // Same receipt may have multiple line items for one customer; a different customer is a hard reject.
     const branchPrefix = await getBranchReceiptPrefix(branchId);
     const existingReceiptRows = await db.all(
-      'SELECT receipt_number FROM orders'
+      `SELECT receipt_number, customer_id, total_amount
+       FROM orders
+       WHERE COALESCE(is_voided, FALSE) = FALSE`
     ).catch(() => []);
-    const existingReceipts = new Set(
-      (existingReceiptRows || []).map((r) => String(r.receipt_number || '').trim().toUpperCase()).filter(Boolean)
-    );
+    /** @type {Map<string, { customerId: number, amounts: number[] }>} */
+    const existingReceipts = new Map();
+    for (const r of existingReceiptRows || []) {
+      const key = String(r.receipt_number || '').trim().toUpperCase();
+      if (!key) continue;
+      const amount = Math.round(Number(r.total_amount) || 0);
+      const customerId = Number(r.customer_id);
+      const cur = existingReceipts.get(key);
+      if (!cur) {
+        existingReceipts.set(key, { customerId, amounts: [amount] });
+      } else {
+        cur.amounts.push(amount);
+      }
+    }
 
     const customerByName = new Map(); // lower(name) → { id, phone }
     const uniqueNames = [];
@@ -2804,11 +2833,27 @@ router.post('/upload-stock-excel', authenticate, requireBranchAccess(), requireP
         }
 
         const receiptKey = String(receiptId).trim().toUpperCase();
-        if (existingReceipts.has(receiptKey)) {
-          errors.push(`Row ${index + 2}: Order with receipt "${receiptId}" already exists`);
-          skipped++;
-          processed++;
-          continue;
+        const amountKey = Math.round(Number(finalTotalAmount) || 0);
+        const existingOwner = existingReceipts.get(receiptKey);
+        if (existingOwner) {
+          if (Number(existingOwner.customerId) !== Number(customerId)) {
+            errors.push(
+              `Row ${index + 2}: Receipt "${receiptId}" already belongs to another customer — each receipt ID must be unique to one customer`
+            );
+            skipped++;
+            processed++;
+            continue;
+          }
+          // Same customer: skip exact amount already on this receipt (idempotent re-upload),
+          // otherwise allow an extra line item for multi-item stock receipts.
+          const amtIdx = existingOwner.amounts.indexOf(amountKey);
+          if (amtIdx >= 0) {
+            existingOwner.amounts.splice(amtIdx, 1); // consume one matching line
+            errors.push(`Row ${index + 2}: Order line on receipt "${receiptId}" already exists (TSh ${amountKey.toLocaleString()})`);
+            skipped++;
+            processed++;
+            continue;
+          }
         }
 
         // Create order as uncollected stock (status 'ready').
@@ -2821,15 +2866,17 @@ router.post('/upload-stock-excel', authenticate, requireBranchAccess(), requireP
             [receiptId, customerId, serviceId, quantity, finalTotalAmount, paidAmount, paymentStatus, 'cash', orderDateIso, estimatedCollectionIso, branchId, branchId]
           );
 
-          existingReceipts.add(receiptKey);
+          if (existingOwner) {
+            existingOwner.amounts.push(amountKey);
+          } else {
+            existingReceipts.set(receiptKey, { customerId: Number(customerId), amounts: [amountKey] });
+          }
           processed++;
           imported++;
           if (isPlaceholderPhone(customerPhoneAfter)) importedWithoutPhone++;
         } catch (insertErr) {
           processed++;
-          // Unique violation → treat as already exists
           if (/unique|duplicate/i.test(String(insertErr.message || ''))) {
-            existingReceipts.add(receiptKey);
             errors.push(`Row ${index + 2}: Order with receipt "${receiptId}" already exists`);
           } else {
             errors.push(`Row ${index + 2}: Error creating order - ${insertErr.message}`);
