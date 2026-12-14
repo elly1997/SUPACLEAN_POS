@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Pencil, ReceiptText, Trash2 } from 'lucide-react';
-import { getExpenses, createExpense, updateExpense, deleteExpense, getExpenseSummary, getActiveBankAccounts, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
+import { getExpenses, createExpense, updateExpense, deleteExpense, getExpenseSummary, getActiveBankAccounts, getMyBankBalances, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import { voidOrRequestExpenseDeletion } from '../utils/expenseDelete';
@@ -64,6 +64,7 @@ const Expenses = () => {
     setFormData((prev) => ({ ...prev, date: workingDate }));
   }, [workingDate]);
   const [bankAccounts, setBankAccounts] = useState([]);
+  const [myBalances, setMyBalances] = useState(null);
   const [payrollEmployees, setPayrollEmployees] = useState([]);
   const [savingClosing, setSavingClosing] = useState(false);
   const [customCategoryRows, setCustomCategoryRows] = useState([]);
@@ -101,7 +102,47 @@ const Expenses = () => {
   }, [filterDate]);
 
   useEffect(() => {
-    getActiveBankAccounts().then((res) => setBankAccounts(res.data || [])).catch(() => setBankAccounts([]));
+    const type =
+      formData.payment_source === 'mpesa'
+        ? 'mpesa'
+        : formData.payment_source === 'bank'
+          ? 'bank'
+          : undefined;
+    if (!type) {
+      setBankAccounts([]);
+      return;
+    }
+    const params = { account_type: type };
+    if (isAdmin && selectedBranchId != null && selectedBranchId !== '') {
+      params.branch_id = selectedBranchId;
+    }
+    getActiveBankAccounts(params)
+      .then((res) => {
+        const rows = res.data || [];
+        setBankAccounts(rows);
+        // Staff: lock M-Pesa to the single wallet assigned to their branch
+        if (type === 'mpesa' && !isAdmin && rows.length === 1) {
+          setFormData((prev) =>
+            prev.payment_source === 'mpesa' && String(prev.bank_account_id) !== String(rows[0].id)
+              ? { ...prev, bank_account_id: String(rows[0].id) }
+              : prev
+          );
+        }
+      })
+      .catch(() => setBankAccounts([]));
+  }, [formData.payment_source, selectedBranchId, isAdmin]);
+
+  useEffect(() => {
+    const params =
+      isAdmin && selectedBranchId != null && selectedBranchId !== ''
+        ? { branch_id: selectedBranchId }
+        : undefined;
+    getMyBankBalances(params)
+      .then((res) => setMyBalances(res.data || null))
+      .catch(() => setMyBalances(null));
+  }, [selectedBranchId, isAdmin]);
+
+  useEffect(() => {
     getPayrollEmployeesForAdvances().then((res) => setPayrollEmployees(res.data || [])).catch(() => setPayrollEmployees([]));
   }, []);
 
@@ -188,6 +229,27 @@ const Expenses = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (savingExpense) return;
+    if (
+      formData.payment_source === 'mpesa' &&
+      formData.category !== 'Bank Deposit' &&
+      !isAdmin &&
+      bankAccounts.length !== 1
+    ) {
+      showToast(
+        'No M-Pesa account is assigned to this branch. Ask an admin to assign one under Banking.',
+        'error'
+      );
+      return;
+    }
+    if (
+      formData.payment_source === 'mpesa' &&
+      formData.category !== 'Bank Deposit' &&
+      isAdmin &&
+      !formData.bank_account_id
+    ) {
+      showToast('Select the M-Pesa wallet this expense was paid from', 'error');
+      return;
+    }
     setSavingExpense(true);
     try {
       if (editingId) {
@@ -409,6 +471,39 @@ const Expenses = () => {
         </div>
       </div>
 
+      {myBalances && (
+        <div className="wallet-balances-strip" aria-label="Account balances">
+          <div className="wallet-balance-chip mpesa">
+            <span className="wallet-balance-label">
+              {myBalances.mpesa?.[0]?.name || 'Branch M-Pesa'}
+            </span>
+            <strong>
+              TSh {Number(myBalances.mpesa_balance || 0).toLocaleString()}
+            </strong>
+            {!myBalances.mpesa?.length && (
+              <small>No M-Pesa wallet assigned — ask admin</small>
+            )}
+          </div>
+          <div className="wallet-balance-chip bank">
+            <span className="wallet-balance-label">Bank accounts</span>
+            <strong>
+              TSh {Number(myBalances.bank_balance || 0).toLocaleString()}
+            </strong>
+            {myBalances.bank?.length > 0 && (
+              <small>
+                {myBalances.bank.map((a) => a.name).filter(Boolean).slice(0, 3).join(', ')}
+                {myBalances.bank.length > 3 ? '…' : ''}
+              </small>
+            )}
+          </div>
+          {!isAdmin && (
+            <p className="wallet-balances-note">
+              Balances are read-only. Only admin manages wallets under Banking.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Expense Form */}
       {showForm && (
         <div className="expense-form-card">
@@ -508,7 +603,13 @@ const Expenses = () => {
                 <label>Payment Source *</label>
                 <select
                   value={formData.payment_source}
-                  onChange={(e) => setFormData({ ...formData, payment_source: e.target.value })}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      payment_source: e.target.value,
+                      bank_account_id: '',
+                    })
+                  }
                   required
                 >
                   {PAYMENT_SOURCES.map(source => (
@@ -516,6 +617,61 @@ const Expenses = () => {
                   ))}
                 </select>
               </div>
+              {formData.payment_source === 'mpesa' &&
+                formData.category !== 'Bank Deposit' &&
+                !isAdmin && (
+                <div className="form-group">
+                  <label>M-Pesa wallet</label>
+                  {bankAccounts.length === 1 ? (
+                    <>
+                      <input
+                        type="text"
+                        value={`${bankAccounts[0].name}${
+                          bankAccounts[0].account_number
+                            ? ` (${bankAccounts[0].account_number})`
+                            : ''
+                        }`}
+                        disabled
+                        readOnly
+                      />
+                      <small className="form-hint-muted">
+                        Uses this branch’s assigned M-Pesa account. Only admin can change the assignment.
+                      </small>
+                    </>
+                  ) : (
+                    <p className="form-hint-muted" style={{ color: 'var(--danger, #b91c1c)' }}>
+                      No M-Pesa account is assigned to this branch. Ask an admin to assign one under Banking.
+                    </p>
+                  )}
+                </div>
+              )}
+              {((formData.payment_source === 'bank') ||
+                (formData.payment_source === 'mpesa' && isAdmin)) &&
+                formData.category !== 'Bank Deposit' && (
+                <div className="form-group">
+                  <label>
+                    {formData.payment_source === 'mpesa' ? 'M-Pesa wallet *' : 'Bank account *'}
+                  </label>
+                  <select
+                    value={formData.bank_account_id}
+                    onChange={(e) => setFormData({ ...formData, bank_account_id: e.target.value })}
+                    required
+                  >
+                    <option value="">Select account…</option>
+                    {bankAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                        {acc.account_number ? ` (${acc.account_number})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <small className="form-hint-muted">
+                    {formData.payment_source === 'mpesa'
+                      ? 'Admin only: choose which branch M-Pesa wallet this expense was paid from.'
+                      : 'Debits this account and counts as a company expense toward monthly profit.'}
+                  </small>
+                </div>
+              )}
               {formData.category === 'Bank Deposit' && (
                 <>
                   <div className="form-group">

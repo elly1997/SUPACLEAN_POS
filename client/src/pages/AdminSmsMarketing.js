@@ -42,10 +42,12 @@ const AdminSmsMarketing = () => {
   const [loyaltySegment, setLoyaltySegment] = useState('dormant_60');
   const [dryRun, setDryRun] = useState(true);
   const [limit, setLimit] = useState(200);
+  const [noLimit, setNoLimit] = useState(false);
   const [sending, setSending] = useState(false);
   const [lastSendResult, setLastSendResult] = useState(null);
   const [campaigns, setCampaigns] = useState([]);
-  const [fremboPack, setFremboPack] = useState([]);
+  const [branches, setBranches] = useState([]);
+  const [branchId, setBranchId] = useState(''); // '' = all branches
 
   const audienceAll = audienceMode === 'all';
 
@@ -60,18 +62,17 @@ const AdminSmsMarketing = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [statusRes, templatesRes, campaignsRes, fremboRes] = await Promise.all([
+      const [statusRes, templatesRes, campaignsRes, branchesRes] = await Promise.all([
         api.get('/admin/sms-marketing/status'),
         api.get('/admin/sms-marketing/templates'),
         api.get('/admin/sms-marketing/campaigns').catch(() => ({ data: [] })),
-        api.get('/admin/sms-marketing/frembo-templates').catch(() => ({ data: [] })),
+        api.get('/branches').catch(() => ({ data: [] })),
       ]);
+      setBranches(Array.isArray(branchesRes?.data) ? branchesRes.data : []);
       setSmsSendingEnabled(formatBool(statusRes?.data?.smsSendingEnabled));
       const list = Array.isArray(templatesRes?.data) ? templatesRes.data : [];
       setTemplates(list);
       setCampaigns(Array.isArray(campaignsRes?.data) ? campaignsRes.data : []);
-      setFremboPack(Array.isArray(fremboRes?.data) ? fremboRes.data : []);
-
       const firstActive = list.find(isTemplateActive);
       setTemplateId((current) => current || (firstActive?.id ? String(firstActive.id) : ''));
     } catch (err) {
@@ -229,8 +230,10 @@ const AdminSmsMarketing = () => {
         audience_all: audienceMode === 'all',
         tags: audienceMode === 'tags' ? tags : [],
         segment: audienceMode === 'segment' ? loyaltySegment : undefined,
+        branch_id: branchId ? Number(branchId) : undefined,
         dry_run: dryRun,
         limit: Number(limit) || 200,
+        no_limit: noLimit,
       };
 
       const res = await api.post('/admin/sms-marketing/send', payload);
@@ -440,6 +443,22 @@ const AdminSmsMarketing = () => {
               )}
             </div>
             <div className="form-group">
+              <label htmlFor="sms-campaign-branch">Branch</label>
+              <select
+                id="sms-campaign-branch"
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+              >
+                <option value="">All branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              <p className="form-hint">Pick a branch to limit the campaign to its customers. The maximum recipients limit applies within that branch.</p>
+            </div>
+            <div className="form-group">
               <span className="field-label">Who should receive it?</span>
               <div className="sms-audience">
                 <label className="sms-radio">
@@ -510,8 +529,19 @@ const AdminSmsMarketing = () => {
                 max={500}
                 value={limit}
                 onChange={(e) => setLimit(e.target.value)}
+                disabled={noLimit}
               />
-              <p className="form-hint">Up to 500 per send.</p>
+              <label className="sms-checkbox">
+                <input
+                  type="checkbox"
+                  checked={noLimit}
+                  onChange={(e) => setNoLimit(e.target.checked)}
+                />
+                <span>No limit — send to every matching customer</span>
+              </label>
+              <p className="form-hint">
+                {noLimit ? 'All matching customers, newest first.' : 'Up to 500 per send. Newest customers are picked first.'}
+              </p>
             </div>
             <div className="form-group">
               <label className="sms-checkbox">
@@ -551,6 +581,12 @@ const AdminSmsMarketing = () => {
               <span>Matched</span>
               <strong>{lastSendResult.recipient_count ?? 0}</strong>
             </div>
+            {lastSendResult.duplicate_phones_removed > 0 && (
+              <div className="sms-result-stat">
+                <span>Repeated numbers removed</span>
+                <strong>{lastSendResult.duplicate_phones_removed}</strong>
+              </div>
+            )}
             {!lastSendResult.dry_run && (
               <>
                 <div className="sms-result-stat">
@@ -572,38 +608,6 @@ const AdminSmsMarketing = () => {
               </>
             )}
           </div>
-        </SurfaceCard>
-      )}
-
-      {fremboPack.length > 0 && (
-        <SurfaceCard title="Frembo template pack">
-          <p className="form-hint">
-            Copy into a new template. Placeholders: {'{{name}}'}, {'{{points}}'}, {'{{tier}}'}.
-          </p>
-          <ul className="sms-template-list">
-            {fremboPack.map((tpl) => (
-              <li key={tpl.name} className="sms-template-item">
-                <div className="sms-template-meta">
-                  <div className="sms-template-title">
-                    <strong>{tpl.name}</strong>
-                  </div>
-                  <p className="sms-template-preview">{tpl.message}</p>
-                </div>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setEditingTemplateId(null);
-                    setTemplateName(tpl.name);
-                    setTemplateMessage(tpl.message);
-                    setTemplateIsActive(true);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                >
-                  Use
-                </Button>
-              </li>
-            ))}
-          </ul>
         </SurfaceCard>
       )}
 

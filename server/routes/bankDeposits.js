@@ -8,6 +8,10 @@ const { assertNotFutureBusinessDate } = require('../utils/businessDate');
 const { assertWritableBusinessDay } = require('../utils/reconciledDay');
 const { createDepositDeleteRequest } = require('../utils/adminInbox');
 const cashManagement = require('./cashManagement');
+const {
+  postBankDepositIn,
+  removeDepositLedgerPosts,
+} = require('../utils/bankingLedger');
 
 router.use(authenticate, requireBranchFeature('bank_deposits'));
 
@@ -111,6 +115,22 @@ router.post('/', requireBranchAccess(), requirePermission('canManageCash'), asyn
       [date, amount, reference_number || null, displayName, bank_account_id || null, notes || null, created_by || null, branchId]
     );
     const newId = result.lastID ?? result.row?.id;
+    if (newId && bank_account_id) {
+      try {
+        await postBankDepositIn({
+          depositId: newId,
+          accountId: bank_account_id,
+          branchId,
+          date: depositDate,
+          amount,
+          referenceNumber: reference_number,
+          description: notes || `Cash deposit to bank`,
+          createdBy: created_by || req.user?.fullName || req.user?.username || null,
+        });
+      } catch (ledgerErr) {
+        console.error('[bank-deposits] ledger credit failed:', ledgerErr.message);
+      }
+    }
     const deposit = await db.get(
       `SELECT d.*, b.name as bank_account_name FROM bank_deposits d LEFT JOIN bank_accounts b ON d.bank_account_id = b.id WHERE d.id = ?`,
       [newId]
@@ -172,6 +192,23 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageCash'), as
       `SELECT d.*, b.name as bank_account_name FROM bank_deposits d LEFT JOIN bank_accounts b ON d.bank_account_id = b.id WHERE d.id = ?`,
       [id]
     );
+    try {
+      await removeDepositLedgerPosts(Number(id));
+      if (bank_account_id) {
+        await postBankDepositIn({
+          depositId: Number(id),
+          accountId: bank_account_id,
+          branchId: previous.branch_id != null ? previous.branch_id : branchId,
+          date: String(date).trim().slice(0, 10),
+          amount,
+          referenceNumber: reference_number,
+          description: notes || `Cash deposit to bank`,
+          createdBy: req.user?.fullName || req.user?.username || null,
+        });
+      }
+    } catch (ledgerErr) {
+      console.error('[bank-deposits] ledger update failed:', ledgerErr.message);
+    }
     const bid = previous.branch_id != null ? previous.branch_id : branchId;
     const newDay = String(date).trim().slice(0, 10);
     const oldDay = String(previous.date).trim().slice(0, 10);
@@ -246,6 +283,11 @@ router.delete('/:id', requireBranchAccess(), requirePermission('canManageCash'),
       }
     }
 
+    try {
+      await removeDepositLedgerPosts(Number(id));
+    } catch (ledgerErr) {
+      console.error('[bank-deposits] ledger delete cleanup failed:', ledgerErr.message);
+    }
     let query = 'DELETE FROM bank_deposits WHERE id = ?';
     const params = [id];
     if (branchId != null) {

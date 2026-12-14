@@ -402,6 +402,77 @@
   font-size: 15px;
 }
 
+.wallet-balances-panel {
+  background: var(--bg-secondary);
+  border-radius: var(--radius-lg);
+  padding: 20px 24px;
+  box-shadow: var(--shadow-md);
+  margin-bottom: 24px;
+  border: 0.5px solid var(--border-color);
+}
+
+[data-theme="dark"] .wallet-balances-panel {
+  background: rgba(28, 28, 30, 0.7);
+}
+
+.wallet-balances-heading {
+  font-size: 18px;
+  margin: 0 0 14px;
+  color: var(--text-primary);
+}
+
+.wallet-balances-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.wallet-balance-card {
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-primary, #fff);
+}
+
+[data-theme="dark"] .wallet-balance-card {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.wallet-balance-card.mpesa {
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.wallet-balance-card.bank {
+  border-color: rgba(37, 99, 235, 0.3);
+}
+
+.wallet-balance-card .label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.wallet-balance-card strong {
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.wallet-balance-card small {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.wallet-balances-note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
 .deposits-section {
   background: var(--bg-secondary);
   border-radius: var(--radius-lg);

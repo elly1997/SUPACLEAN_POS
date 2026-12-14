@@ -977,11 +977,18 @@ export async function getBankDeposits(params = {}) {
   }
 }
 // Bank accounts (admin: full list; others: active only for dropdown)
-export const getBankAccounts = () => api.get('/bank-accounts');
-export const getActiveBankAccounts = () => api.get('/bank-accounts/active');
+export const getBankAccounts = (params) => api.get('/bank-accounts', { params });
+export const getActiveBankAccounts = (params) => api.get('/bank-accounts/active', { params });
+/** Branch staff: read-only M-Pesa + bank balances for their branch. Admin may pass branch_id. */
+export const getMyBankBalances = (params) => api.get('/bank-accounts/my-balances', { params });
 export const createBankAccount = (data) => api.post('/bank-accounts', data);
 export const updateBankAccount = (id, data) => api.put(`/bank-accounts/${id}`, data);
 export const deleteBankAccount = (id) => api.delete(`/bank-accounts/${id}`);
+export const getBankAccountLedger = (id, params) => api.get(`/bank-accounts/${id}/ledger`, { params });
+export const getBankingLedgerAll = (params) => api.get('/bank-accounts/ledger/all', { params });
+export const transferBankAccount = (data) => api.post('/bank-accounts/transfer', data);
+export const withdrawBankAccount = (data) => api.post('/bank-accounts/withdraw', data);
+export const creditBankAccount = (data) => api.post('/bank-accounts/credit', data);
 
 export const getBankDeposit = (id) => api.get(`/bank-deposits/${id}`);
 export const createBankDeposit = (data) => api.post('/bank-deposits', data);

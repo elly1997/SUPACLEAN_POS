@@ -1,9 +1,11 @@
+const crypto = require('crypto');
 const express = require('express');
 const router = express.Router();
 const db = require('../database/query');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { isPlaceholderPhone } = require('../utils/customerPhone');
 const { sendSMS } = require('../utils/sms');
+const { branchCustomerMatchSql } = require('../utils/customerBranch');
 
 function toBool(value, defaultValue = true) {
   if (value === undefined || value === null) return defaultValue;
@@ -62,6 +64,19 @@ function normalizeAudienceTags(tags) {
     .map((t) => t.trim())
     .filter(Boolean);
 }
+
+/** Same person can have several customer records; compare numbers by their last 9 digits. */
+function phoneKey(phone) {
+  return String(phone || '').replace(/\D/g, '').slice(-9);
+}
+
+/** Today's date in East Africa Time (UTC+3) — one marketing message per number per day. */
+function eatDay() {
+  return new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+}
+
+/** Only one live campaign may send at a time in this process (double-clicks, two tabs). */
+let liveSendInProgress = false;
 
 router.use(authenticate, requireRole('admin'));
 
@@ -179,56 +194,31 @@ router.get('/campaigns', async (req, res) => {
   }
 });
 
-router.get('/frembo-templates', (req, res) => {
-  res.json([
-    {
-      name: 'Frembo — points balance',
-      message:
-        'Hi {{name}}, you have {{points}} SUPACLEAN loyalty points ({{tier}}). Book a wash or ask about free pickup if Gold+. — Frembo Enterprises',
-    },
-    {
-      name: 'Frembo — dormant 60 days',
-      message:
-        'Hi {{name}}, we miss you at SUPACLEAN. Your points still wait. Reply or visit for laundry + free pickup if Gold+. Car wash in Moshono too!',
-    },
-    {
-      name: 'Frembo — car wash Moshono',
-      message:
-        'Hi {{name}}, SUPACLEAN Car wash & detailing is in Moshono. Platinum members get seasonal vouchers. Ask at the till. — Frembo',
-    },
-    {
-      name: 'Frembo — Giftopia Groove',
-      message:
-        'Hi {{name}}, gift season at Giftopia Groove — mention your SUPACLEAN {{tier}} tier for wrap offers. — Frembo Enterprises',
-    },
-    {
-      name: 'Frembo — Homes intro',
-      message:
-        'Hi {{name}}, explore Frembo Homes & serviced apartments. Top laundry members get tour intros — ask staff. — Frembo Enterprises',
-    },
-    {
-      name: 'Frembo — Supafundi',
-      message:
-        'Hi {{name}}, hardware needs? Supafundi welcomes SUPACLEAN loyal customers. Ask for a partner intro at the till.',
-    },
-  ]);
-});
-
 // Marketing send
 router.post('/send', async (req, res) => {
+  let holdsSendLock = false;
+  let campaignId = null;
+  let liveCampaignOpen = false;
   try {
     const templateId = req.body?.template_id;
     const tags = normalizeAudienceTags(req.body?.tags || req.body?.tag);
     const audienceAll = !!req.body?.audience_all;
     const segment = String(req.body?.segment || '').trim().toLowerCase(); // dormant_30|dormant_60|dormant_90|gold|platinum|near_tier|high_balance
     const dryRun = req.body?.dry_run === true || req.body?.dry_run === 'true';
+    const noLimit = req.body?.no_limit === true || req.body?.no_limit === 'true';
     const limit = Math.min(500, Math.max(1, parseInt(req.body?.limit || '200', 10) || 200));
     const campaignName = String(req.body?.name || 'SMS marketing campaign').trim();
+    const branchIdRaw = req.body?.branch_id;
+    const branchId =
+      branchIdRaw === undefined || branchIdRaw === null || branchIdRaw === '' ? null : Number(branchIdRaw);
 
     if (!templateId) return res.status(400).json({ error: 'template_id is required' });
-    if (!audienceAll && tags.length === 0 && !segment) {
+    if (branchId !== null && (!Number.isInteger(branchId) || branchId <= 0)) {
+      return res.status(400).json({ error: 'branch_id must be a valid branch' });
+    }
+    if (!audienceAll && tags.length === 0 && !segment && branchId === null) {
       return res.status(400).json({
-        error: 'Provide audience_all, tags, or a loyalty segment (dormant_30/60/90, gold, platinum, near_tier, high_balance)',
+        error: 'Provide audience_all, tags, a loyalty segment (dormant_30/60/90, gold, platinum, near_tier, high_balance), or a branch',
       });
     }
 
@@ -243,9 +233,47 @@ router.post('/send', async (req, res) => {
       return res.status(400).json({ error: 'Template is not active' });
     }
 
+    let branch = null;
+    if (branchId !== null) {
+      branch = await db.get('SELECT id, name FROM branches WHERE id = ?', [branchId]);
+      if (!branch) return res.status(404).json({ error: 'Branch not found' });
+    }
+
+    if (!dryRun) {
+      // Single-flight: refuse a second live send while one is running (double click,
+      // second tab, retry after a timeout). Checked in-process first, then in the
+      // database so a second server instance also sees it.
+      if (liveSendInProgress) {
+        return res.status(409).json({
+          error: 'A campaign is already sending. Wait for it to finish before sending another.',
+        });
+      }
+      liveSendInProgress = true;
+      holdsSendLock = true;
+
+      const running = await db.get(
+        `SELECT id FROM sms_marketing_campaigns
+         WHERE dry_run = 0
+           AND status = 'sending'
+           AND created_at > (CURRENT_TIMESTAMP - INTERVAL '30 minutes')
+         LIMIT 1`,
+        []
+      );
+      if (running) {
+        return res.status(409).json({
+          error: 'A campaign is already sending. Wait for it to finish before sending another.',
+        });
+      }
+    }
+
     const createdBy = req.user?.fullName || req.user?.username || 'Admin';
-    const audienceTagsString =
-      tags.length > 0 ? tags.join(',') : segment ? `segment:${segment}` : null;
+    const audienceParts = [];
+    if (branch) audienceParts.push(`branch:${branch.name}`);
+    if (tags.length > 0) audienceParts.push(tags.join(','));
+    else if (segment) audienceParts.push(`segment:${segment}`);
+    const audienceTagsString = audienceParts.length > 0 ? audienceParts.join(' + ') : null;
+    // A branch-scoped campaign is labelled by branch, not "All".
+    const audienceAllStored = audienceAll && !branch;
 
     const campaignInsert = await db.run(
       `INSERT INTO sms_marketing_campaigns
@@ -256,13 +284,14 @@ router.post('/send', async (req, res) => {
         campaignName,
         templateId,
         audienceTagsString,
-        audienceAll ? 1 : 0,
+        audienceAllStored ? 1 : 0,
         dryRun ? 'dry_run' : 'sending',
         dryRun ? 1 : 0,
         createdBy,
       ]
     );
-    const campaignId = campaignInsert?.row?.id ?? campaignInsert?.lastID;
+    campaignId = campaignInsert?.row?.id ?? campaignInsert?.lastID;
+    liveCampaignOpen = !dryRun;
 
     // Eligible recipients (customer opt-out + valid phone).
     let query = `
@@ -312,18 +341,45 @@ router.post('/send', async (req, res) => {
         )`;
     }
 
-    query += ` ORDER BY c.id ASC LIMIT ?`;
-    params.push(limit);
+    if (branch) {
+      // Same branch rule the rest of the app uses: saved at this branch, or
+      // an older customer record that already has orders at this branch.
+      query += ` AND ${branchCustomerMatchSql('c')}`;
+      params.push(branch.id, branch.id);
+    }
 
-    const recipients = await db.all(query, params);
+    // Newest customers first.
+    query += ` ORDER BY c.created_at DESC, c.id DESC`;
 
-    if (!recipients || recipients.length === 0) {
+    const candidateRows = await db.all(query, params);
+
+    // One SMS per phone number: customers saved twice (e.g. at two branches) with the same
+    // number are collapsed to the newest record. The cap (if any) is applied AFTER this,
+    // so "200" means 200 different numbers.
+    const seenPhones = new Set();
+    const recipients = [];
+    let duplicatePhonesRemoved = 0;
+    for (const row of candidateRows || []) {
+      if (!noLimit && recipients.length >= limit) break;
+      if (isPlaceholderPhone(row.phone)) continue;
+      const key = phoneKey(row.phone);
+      if (!key) continue;
+      if (seenPhones.has(key)) {
+        duplicatePhonesRemoved += 1;
+        continue;
+      }
+      seenPhones.add(key);
+      recipients.push(row);
+    }
+
+    if (recipients.length === 0) {
       await db.run(
         `UPDATE sms_marketing_campaigns
          SET recipient_count = 0, status = 'completed', updated_at = CURRENT_TIMESTAMP
          WHERE id = ?`,
         [campaignId]
       );
+      liveCampaignOpen = false;
       return res.json({ campaign_id: campaignId, recipient_count: 0 });
     }
 
@@ -336,12 +392,27 @@ router.post('/send', async (req, res) => {
          WHERE id = ?`,
         [recipientCount, campaignId]
       );
-      return res.json({ campaign_id: campaignId, dry_run: true, recipient_count: recipientCount });
+      return res.json({
+        campaign_id: campaignId,
+        dry_run: true,
+        recipient_count: recipientCount,
+        duplicate_phones_removed: duplicatePhonesRemoved,
+      });
     }
+
+    // Same message text, same number, same day => only ever one SMS, no matter how many
+    // campaigns, clicks, or server instances try. Enforced in the database (see
+    // uq_notifications_marketing_once) and re-checked in sendSMS.
+    const messageHash = crypto
+      .createHash('md5')
+      .update(String(template.message || ''))
+      .digest('hex')
+      .slice(0, 12);
+    const marketingDedupeKey = `mkt:${messageHash}:${eatDay()}`;
 
     let sentCount = 0;
     let suppressedCount = 0;
-    let skippedDuplicateCount = 0;
+    let skippedDuplicateCount = duplicatePhonesRemoved;
     let failedCount = 0;
 
     for (const customer of recipients) {
@@ -359,7 +430,7 @@ router.post('/send', async (req, res) => {
       const result = await sendSMS(phone, message, {
         customerId: customer.id,
         notificationType: 'sms_marketing',
-        dedupeKey: `campaign:${campaignId}`,
+        dedupeKey: marketingDedupeKey,
       });
 
       if (result?.smsSuppressed) {
@@ -385,6 +456,7 @@ router.post('/send', async (req, res) => {
        WHERE id = ?`,
       [recipientCount, sentCount, suppressedCount, skippedDuplicateCount, failedCount, campaignId]
     );
+    liveCampaignOpen = false;
 
     res.json({
       campaign_id: campaignId,
@@ -393,10 +465,22 @@ router.post('/send', async (req, res) => {
       suppressed_count: suppressedCount,
       skipped_duplicate_count: skippedDuplicateCount,
       failed_count: failedCount,
+      duplicate_phones_removed: duplicatePhonesRemoved,
     });
   } catch (err) {
     console.error('SMS marketing send error:', err);
+    if (liveCampaignOpen && campaignId) {
+      // Don't leave a crashed campaign stuck on "sending".
+      try {
+        await db.run(
+          `UPDATE sms_marketing_campaigns SET status = 'failed', updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [campaignId]
+        );
+      } catch (_) { /* ignore */ }
+    }
     res.status(500).json({ error: err.message });
+  } finally {
+    if (holdsSendLock) liveSendInProgress = false;
   }
 });
 

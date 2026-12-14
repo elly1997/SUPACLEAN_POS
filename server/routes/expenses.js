@@ -12,6 +12,10 @@ const {
   getStoredIdempotencyResponse,
   storeIdempotencyResponse,
 } = require('../utils/idempotency');
+const {
+  postExpensePayment,
+  removeExpenseLedgerPosts,
+} = require('../utils/bankingLedger');
 
 const IDEMPOTENCY_ROUTE_EXPENSE_CREATE = 'POST /expenses';
 
@@ -381,6 +385,40 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
   if (isSalaryAdvanceCategory(category) && !employee_id) {
     return res.status(400).json({ error: 'employee_id is required when category is Salary Advance' });
   }
+
+  // Non-admins cannot pick an M-Pesa wallet — always use the one assigned to their branch.
+  let resolvedBankAccountId =
+    bank_account_id != null && bank_account_id !== '' ? Number(bank_account_id) : null;
+  if (payment_source === 'mpesa' && req.user?.role !== 'admin') {
+    const branchWallet = await db.get(
+      `SELECT id, name FROM bank_accounts
+       WHERE account_type = 'mpesa'
+         AND branch_id = ?
+         AND COALESCE(is_active, TRUE) = TRUE
+       ORDER BY id ASC
+       LIMIT 1`,
+      [branchId]
+    );
+    if (!branchWallet?.id) {
+      return res.status(400).json({
+        error:
+          'No M-Pesa account is assigned to this branch. Ask an admin to assign one under Banking.',
+      });
+    }
+    resolvedBankAccountId = Number(branchWallet.id);
+  }
+
+  if (
+    (payment_source === 'bank' || payment_source === 'mpesa') &&
+    (resolvedBankAccountId == null || !Number.isFinite(resolvedBankAccountId))
+  ) {
+    return res.status(400).json({
+      error:
+        payment_source === 'mpesa'
+          ? 'Select the M-Pesa wallet this expense was paid from'
+          : 'Select the bank account this expense was paid from',
+    });
+  }
   
   try {
     const idempotencyKey = readIdempotencyKey(req);
@@ -470,7 +508,7 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
         receipt_number || null,
         created_by || req.user?.fullName || req.user?.username || null,
         branchId,
-        (bank_account_id != null && bank_account_id !== '') ? Number(bank_account_id) : null,
+        resolvedBankAccountId,
         deposit_reference_number || null,
         bankDepositId
       ]
@@ -497,6 +535,26 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
        WHERE e.id = $1`,
       [result.lastID]
     );
+
+    // Debit bank / M-Pesa wallet when expense is paid from those sources (P&L still uses expenses row).
+    if (
+      (payment_source === 'bank' || payment_source === 'mpesa') &&
+      resolvedBankAccountId != null
+    ) {
+      try {
+        await postExpensePayment({
+          expenseId: result.lastID,
+          accountId: resolvedBankAccountId,
+          branchId,
+          date: expenseDate,
+          amount,
+          description: `${category}${description ? ` — ${description}` : ''}`,
+          createdBy: created_by || req.user?.fullName || req.user?.username || null,
+        });
+      } catch (ledgerErr) {
+        console.error('[expenses] banking ledger post failed:', ledgerErr.message);
+      }
+    }
 
     await writeExpenseAudit('create', result.lastID, null, expense, req.body?.update_reason || null, req);
 
@@ -583,6 +641,27 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
       return res.status(400).json({ error: 'employee_id is required when category is Salary Advance' });
     }
 
+    let resolvedBankAccountId =
+      bank_account_id != null && bank_account_id !== '' ? Number(bank_account_id) : null;
+    if (payment_source === 'mpesa' && req.user?.role !== 'admin') {
+      const branchWallet = await db.get(
+        `SELECT id FROM bank_accounts
+         WHERE account_type = 'mpesa'
+           AND branch_id = ?
+           AND COALESCE(is_active, TRUE) = TRUE
+         ORDER BY id ASC
+         LIMIT 1`,
+        [branchId]
+      );
+      if (!branchWallet?.id) {
+        return res.status(400).json({
+          error:
+            'No M-Pesa account is assigned to this branch. Ask an admin to assign one under Banking.',
+        });
+      }
+      resolvedBankAccountId = Number(branchWallet.id);
+    }
+
     const result = await db.run(
       `UPDATE expenses 
        SET date = $1, category = $2, amount = $3, payment_source = $4, description = $5, receipt_number = $6,
@@ -595,7 +674,7 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
         payment_source,
         description || null,
         receipt_number || null,
-        (bank_account_id != null && bank_account_id !== '') ? Number(bank_account_id) : null,
+        resolvedBankAccountId,
         deposit_reference_number || null,
         req.user?.fullName || req.user?.username || null,
         req.body?.update_reason || null,
@@ -608,7 +687,7 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
     }
     
     if (existing.bank_deposit_id) {
-      const accountId = (bank_account_id != null && bank_account_id !== '') ? Number(bank_account_id) : null;
+      const accountId = resolvedBankAccountId;
       const otherName = deposit_bank_name && String(deposit_bank_name).trim() ? String(deposit_bank_name).trim() : null;
         await db.run(
         `UPDATE bank_deposits SET date = $1, amount = $2, reference_number = $3, bank_name = $4, bank_account_id = $5, notes = $6 WHERE id = $7`,
@@ -639,6 +718,26 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
        WHERE e.id = $1`,
       [id]
     );
+
+    try {
+      await removeExpenseLedgerPosts(Number(id));
+      if (
+        (payment_source === 'bank' || payment_source === 'mpesa') &&
+        resolvedBankAccountId != null
+      ) {
+        await postExpensePayment({
+          expenseId: Number(id),
+          accountId: resolvedBankAccountId,
+          branchId,
+          date: newDate,
+          amount,
+          description: `${category}${description ? ` — ${description}` : ''}`,
+          createdBy: req.user?.fullName || req.user?.username || null,
+        });
+      }
+    } catch (ledgerErr) {
+      console.error('[expenses] banking ledger update failed:', ledgerErr.message);
+    }
 
     await writeExpenseAudit('update', Number(id), existing, expense, req.body?.update_reason || null, req);
     const closingRefresh = await refreshDailyClosingForExpenseDates(branchId, oldDate, newDate);
@@ -685,6 +784,11 @@ async function voidExpenseCore({ id, voidReason, actorName, acknowledgeReconcile
   }
   if (isSalaryAdvanceCategory(existing.category)) {
     await removeLinkedSalaryAdvance(Number(id));
+  }
+  try {
+    await removeExpenseLedgerPosts(Number(id));
+  } catch (ledgerErr) {
+    console.error('[expenses] banking ledger void cleanup failed:', ledgerErr.message);
   }
   await writeExpenseAudit('void', Number(id), existing, null, voidReason || null, { user: { fullName: actor } });
   const closingRefresh = await refreshDailyClosingForExpenseDates(branchId, delDate);

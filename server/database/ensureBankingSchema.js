@@ -1,6 +1,6 @@
 /**
- * Ensures bank_accounts table and bank_deposits columns exist when using PostgreSQL.
- * Run at server startup so Cash Management works without manual SQL.
+ * Banking schema: company/branch bank + M-Pesa accounts and a ledger for balances.
+ * Run at server startup so Admin → Banking and expense/deposit posts work without manual SQL.
  */
 require('dotenv').config({ path: require('path').join(__dirname, '../../.env') });
 
@@ -20,20 +20,71 @@ async function ensure() {
       )`,
       []
     );
+
+    await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS account_type TEXT NOT NULL DEFAULT 'bank'`, []);
+    await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES branches(id)`, []);
+    await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(14,2) NOT NULL DEFAULT 0`, []);
+    await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS notes TEXT`, []);
+    await db.run(
+      `UPDATE bank_accounts
+       SET account_type = 'bank'
+       WHERE account_type IS NULL OR TRIM(account_type) = ''`,
+      []
+    );
+    await db.run(
+      `CREATE INDEX IF NOT EXISTS idx_bank_accounts_branch_type
+       ON bank_accounts (branch_id, account_type)`,
+      []
+    );
+
     await db.run('ALTER TABLE bank_deposits ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES branches(id)', []);
     await db.run('ALTER TABLE bank_deposits ADD COLUMN IF NOT EXISTS bank_account_id INTEGER REFERENCES bank_accounts(id)', []);
     await db.run('CREATE INDEX IF NOT EXISTS idx_bank_deposits_bank_account_id ON bank_deposits(bank_account_id)', []);
     await db.run('CREATE INDEX IF NOT EXISTS idx_bank_deposits_branch_id ON bank_deposits(branch_id)', []);
-    // Expenses: allow "Bank Deposit" category with link to bank account and bank_deposits row
+
     await db.run('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bank_account_id INTEGER', []);
     await db.run('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS deposit_reference_number TEXT', []);
     await db.run('ALTER TABLE expenses ADD COLUMN IF NOT EXISTS bank_deposit_id INTEGER', []);
-    // Cash session controls for opening/closing reconciliation quality
+
+    await db.run(
+      `CREATE TABLE IF NOT EXISTS banking_ledger (
+        id SERIAL PRIMARY KEY,
+        account_id INTEGER NOT NULL REFERENCES bank_accounts(id),
+        branch_id INTEGER REFERENCES branches(id),
+        entry_date DATE NOT NULL,
+        entry_type TEXT NOT NULL,
+        direction TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+        amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+        counterparty_account_id INTEGER REFERENCES bank_accounts(id),
+        expense_id INTEGER,
+        bank_deposit_id INTEGER,
+        reference_number TEXT,
+        description TEXT,
+        created_by TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      )`,
+      []
+    );
+    await db.run(
+      `CREATE INDEX IF NOT EXISTS idx_banking_ledger_account_date
+       ON banking_ledger (account_id, entry_date)`,
+      []
+    );
+    await db.run(
+      `CREATE INDEX IF NOT EXISTS idx_banking_ledger_expense
+       ON banking_ledger (expense_id)`,
+      []
+    );
+    await db.run(
+      `CREATE INDEX IF NOT EXISTS idx_banking_ledger_deposit
+       ON banking_ledger (bank_deposit_id)`,
+      []
+    );
+
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS opening_cash_declared NUMERIC(14,2)', []);
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS opening_variance NUMERIC(14,2) NOT NULL DEFAULT 0', []);
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS opening_session_by TEXT', []);
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS opening_session_at TIMESTAMP', []);
-    // Frozen at reconcile: next day’s “expected opening” must use this, not a later recomputed closing_balance
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS reconciled_closing_balance NUMERIC(14,2)', []);
     await db.run(
       `UPDATE daily_cash_summaries
@@ -42,18 +93,13 @@ async function ensure() {
          AND reconciled_closing_balance IS NULL`,
       []
     );
-    // Unpaid order balances (AR) for the order date — shown as Credit Sales on daily closing report
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS credit_sales NUMERIC(14,2) NOT NULL DEFAULT 0', []);
-    // One cash summary per (date, branch). The old schema constrained `date`
-    // alone, which stopped a second branch from opening a summary on the same
-    // day. Index is created here (not as a table constraint) so it can also be
-    // applied to databases that were created with the old definition.
     await db.run(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_cash_summaries_date_branch
        ON daily_cash_summaries (date, branch_id)`,
       []
     );
-    console.log('OK:  Banking schema (bank_accounts + expenses bank deposit) ready');
+    console.log('OK:  Banking schema (accounts + ledger) ready');
   } catch (err) {
     console.error('ERROR:  Banking schema migration error:', err.message);
   }

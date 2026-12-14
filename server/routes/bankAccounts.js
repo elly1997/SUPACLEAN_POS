@@ -2,26 +2,80 @@ const express = require('express');
 const router = express.Router();
 const db = require('../database/query');
 const { authenticate, requireRole } = require('../middleware/auth');
+const { getEffectiveBranchId } = require('../utils/branchFilter');
+const {
+  listAccountsWithBalances,
+  getAccountBalance,
+  listLedgerEntries,
+  transferBetweenAccounts,
+  withdrawToCash,
+  postLedgerEntry,
+  ENTRY_TYPES,
+} = require('../utils/bankingLedger');
+// postLedgerEntry + ENTRY_TYPES used by /credit
 
-// List all bank accounts (admin only; used for dropdown when recording deposits)
+function normalizeAccountType(value) {
+  const t = String(value || 'bank').trim().toLowerCase();
+  if (t === 'mpesa' || t === 'mobile_money' || t === 'mobile') return 'mpesa';
+  return 'bank';
+}
+
+// List accounts with running balances (admin Banking screen)
 router.get('/', authenticate, requireRole('admin'), async (req, res) => {
   try {
-    const rows = await db.all(
-      'SELECT id, name, account_number, is_active, created_at FROM bank_accounts ORDER BY name',
-      []
-    );
+    const branchId = req.query.branch_id != null && req.query.branch_id !== ''
+      ? req.query.branch_id
+      : null;
+    const accountType = req.query.account_type ? normalizeAccountType(req.query.account_type) : null;
+    const rows = await listAccountsWithBalances({
+      branchId: branchId === 'all' ? null : branchId,
+      accountType: accountType || null,
+      activeOnly: req.query.active_only === '1' || req.query.active_only === 'true',
+    });
     res.json(rows || []);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// List active bank accounts only (for deposit dropdown – any authenticated user with cash permission)
+// Active accounts for dropdowns (expenses / cash deposits). Filter by type + branch.
+// Non-admins: M-Pesa is locked to accounts assigned to their branch only (no company-wide pick).
 router.get('/active', authenticate, async (req, res) => {
   try {
+    const isAdmin = req.user?.role === 'admin';
+    const accountType = req.query.account_type ? normalizeAccountType(req.query.account_type) : null;
+    const branchId =
+      req.query.branch_id != null && req.query.branch_id !== '' && isAdmin
+        ? Number(req.query.branch_id)
+        : getEffectiveBranchId(req);
+    const clauses = ['COALESCE(is_active, TRUE) = TRUE'];
+    const params = [];
+    if (accountType) {
+      clauses.push('account_type = ?');
+      params.push(accountType);
+    }
+    if (branchId != null) {
+      if (!isAdmin && accountType === 'mpesa') {
+        // Staff may only use the M-Pesa wallet assigned to their branch
+        clauses.push('branch_id = ?');
+        params.push(branchId);
+      } else if (!isAdmin) {
+        clauses.push('(branch_id = ? OR branch_id IS NULL)');
+        params.push(branchId);
+      } else {
+        // Admin: branch wallets + company-wide
+        clauses.push('(branch_id = ? OR branch_id IS NULL)');
+        params.push(branchId);
+      }
+    } else if (!isAdmin && accountType === 'mpesa') {
+      return res.json([]);
+    }
     const rows = await db.all(
-      'SELECT id, name, account_number FROM bank_accounts WHERE is_active = true ORDER BY name',
-      []
+      `SELECT id, name, account_number, account_type, branch_id, opening_balance
+       FROM bank_accounts
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY account_type, name`,
+      params
     );
     res.json(rows || []);
   } catch (err) {
@@ -29,65 +83,257 @@ router.get('/active', authenticate, async (req, res) => {
   }
 });
 
-// Create bank account (admin only)
-router.post('/', authenticate, requireRole('admin'), async (req, res) => {
-  const { name, account_number } = req.body;
-  if (!name || !name.trim()) {
-    return res.status(400).json({ error: 'Bank account name is required' });
-  }
+/**
+ * Branch staff: read-only balances for their assigned M-Pesa wallet(s)
+ * and bank accounts linked to their branch / company-wide banks they use.
+ */
+router.get('/my-balances', authenticate, async (req, res) => {
   try {
-    const result = await db.run(
-      'INSERT INTO bank_accounts (name, account_number, is_active) VALUES (?, ?, ?) RETURNING id',
-      [name.trim(), (account_number && account_number.trim()) || null, true]
-    );
-    const newId = result.lastID ?? result.row?.id;
-    const row = newId ? await db.get('SELECT * FROM bank_accounts WHERE id = ?', [newId]) : null;
-    res.status(201).json(row || { id: newId, name: name.trim(), account_number: (account_number && account_number.trim()) || null, is_active: true });
+    const isAdmin = req.user?.role === 'admin';
+    const branchId = getEffectiveBranchId(req);
+    if (!isAdmin && branchId == null) {
+      return res.status(400).json({ error: 'Select or assign a branch to view balances' });
+    }
+    const rows = await listAccountsWithBalances({
+      branchId: isAdmin && req.query.branch_id ? req.query.branch_id : branchId,
+      activeOnly: true,
+    });
+    // Non-admin: only their branch M-Pesa + bank accounts for their branch/company-wide
+    const filtered = isAdmin
+      ? rows
+      : (rows || []).filter((a) => {
+          if (a.account_type === 'mpesa') return Number(a.branch_id) === Number(branchId);
+          return a.branch_id == null || Number(a.branch_id) === Number(branchId);
+        });
+    const mpesa = filtered.filter((a) => a.account_type === 'mpesa');
+    const bank = filtered.filter((a) => a.account_type !== 'mpesa');
+    res.json({
+      branch_id: branchId,
+      mpesa,
+      bank,
+      mpesa_balance: mpesa.reduce((s, a) => s + Number(a.balance || 0), 0),
+      bank_balance: bank.reduce((s, a) => s + Number(a.balance || 0), 0),
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Update bank account (admin only)
+router.get('/ledger/all', authenticate, requireRole('admin'), async (req, res) => {
+  try {
+    const rows = await listLedgerEntries({
+      branchId: req.query.branch_id || null,
+      startDate: req.query.start_date || null,
+      endDate: req.query.end_date || null,
+      limit: req.query.limit || 150,
+    });
+    res.json(rows || []);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/:id/balance', authenticate, requireRole('admin'), async (req, res) => {
+  try {
+    const bal = await getAccountBalance(req.params.id);
+    if (!bal) return res.status(404).json({ error: 'Account not found' });
+    res.json(bal);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/:id/ledger', authenticate, requireRole('admin'), async (req, res) => {
+  try {
+    const rows = await listLedgerEntries({
+      accountId: req.params.id,
+      startDate: req.query.start_date || null,
+      endDate: req.query.end_date || null,
+      limit: req.query.limit || 100,
+    });
+    res.json(rows || []);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Create bank or M-Pesa account
+router.post('/', authenticate, requireRole('admin'), async (req, res) => {
+  const {
+    name,
+    account_number,
+    account_type,
+    branch_id,
+    opening_balance,
+    notes,
+  } = req.body;
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: 'Account name is required' });
+  }
+  const type = normalizeAccountType(account_type);
+  if (type === 'mpesa' && (branch_id == null || branch_id === '')) {
+    return res.status(400).json({ error: 'M-Pesa accounts must be linked to a branch' });
+  }
+  try {
+    const opening = Number(opening_balance) || 0;
+    const result = await db.run(
+      `INSERT INTO bank_accounts (name, account_number, is_active, account_type, branch_id, opening_balance, notes)
+       VALUES (?, ?, TRUE, ?, ?, ?, ?) RETURNING id`,
+      [
+        name.trim(),
+        (account_number && String(account_number).trim()) || null,
+        type,
+        branch_id != null && branch_id !== '' ? Number(branch_id) : null,
+        opening,
+        notes || null,
+      ]
+    );
+    const newId = result.lastID ?? result.row?.id;
+    const rows = await listAccountsWithBalances({});
+    const row = rows.find((a) => Number(a.id) === Number(newId));
+    res.status(201).json(row || { id: newId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.put('/:id', authenticate, requireRole('admin'), async (req, res) => {
   const { id } = req.params;
-  const { name, account_number, is_active } = req.body;
+  const { name, account_number, is_active, account_type, branch_id, opening_balance, notes } = req.body;
   if (!name || !name.trim()) {
-    return res.status(400).json({ error: 'Bank account name is required' });
+    return res.status(400).json({ error: 'Account name is required' });
+  }
+  const type = normalizeAccountType(account_type);
+  if (type === 'mpesa' && (branch_id == null || branch_id === '')) {
+    return res.status(400).json({ error: 'M-Pesa accounts must be linked to a branch' });
   }
   try {
     const isActiveBoolean = is_active !== false && is_active !== 0;
     const result = await db.run(
-      'UPDATE bank_accounts SET name = ?, account_number = ?, is_active = ? WHERE id = ?',
-      [name.trim(), (account_number && account_number.trim()) || null, isActiveBoolean, id]
+      `UPDATE bank_accounts
+       SET name = ?, account_number = ?, is_active = ?, account_type = ?, branch_id = ?,
+           opening_balance = ?, notes = ?
+       WHERE id = ?`,
+      [
+        name.trim(),
+        (account_number && String(account_number).trim()) || null,
+        isActiveBoolean,
+        type,
+        branch_id != null && branch_id !== '' ? Number(branch_id) : null,
+        Number(opening_balance) || 0,
+        notes || null,
+        id,
+      ]
     );
     if (result.changes === 0) {
-      return res.status(404).json({ error: 'Bank account not found' });
+      return res.status(404).json({ error: 'Account not found' });
     }
-    const row = await db.get('SELECT * FROM bank_accounts WHERE id = ?', [id]);
+    const rows = await listAccountsWithBalances({});
+    const row = rows.find((a) => Number(a.id) === Number(id));
     res.json(row);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Delete bank account (admin only; only if no deposits reference it)
 router.delete('/:id', authenticate, requireRole('admin'), async (req, res) => {
   const { id } = req.params;
   try {
-    const refs = await db.get('SELECT COUNT(*) as c FROM bank_deposits WHERE bank_account_id = ?', [id]);
-    if (refs && refs.c > 0) {
+    const refsDeposit = await db.get('SELECT COUNT(*) as c FROM bank_deposits WHERE bank_account_id = ?', [id]);
+    const refsExpense = await db.get('SELECT COUNT(*) as c FROM expenses WHERE bank_account_id = ?', [id]);
+    const refsLedger = await db.get('SELECT COUNT(*) as c FROM banking_ledger WHERE account_id = ?', [id]);
+    const used =
+      Number(refsDeposit?.c || 0) + Number(refsExpense?.c || 0) + Number(refsLedger?.c || 0);
+    if (used > 0) {
       return res.status(400).json({
-        error: 'Cannot delete: this bank account is used by existing deposits. Deactivate it instead.'
+        error: 'Cannot delete: this account has deposits, expenses, or ledger history. Deactivate it instead.',
       });
     }
     const result = await db.run('DELETE FROM bank_accounts WHERE id = ?', [id]);
     if (result.changes === 0) {
-      return res.status(404).json({ error: 'Bank account not found' });
+      return res.status(404).json({ error: 'Account not found' });
     }
-    res.json({ message: 'Bank account deleted' });
+    res.json({ message: 'Account deleted' });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Transfer between accounts
+router.post('/transfer', authenticate, requireRole('admin'), async (req, res) => {
+  const {
+    from_account_id,
+    to_account_id,
+    amount,
+    entry_date,
+    reference_number,
+    description,
+  } = req.body;
+  if (!from_account_id || !to_account_id || !(Number(amount) > 0) || !entry_date) {
+    return res.status(400).json({
+      error: 'from_account_id, to_account_id, amount, and entry_date are required',
+    });
+  }
+  try {
+    const result = await transferBetweenAccounts({
+      fromAccountId: from_account_id,
+      toAccountId: to_account_id,
+      amount,
+      entryDate: entry_date,
+      branchId: getEffectiveBranchId(req),
+      referenceNumber: reference_number,
+      description,
+      createdBy: req.user?.fullName || req.user?.username || 'admin',
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+// Withdraw from bank/M-Pesa to cash
+router.post('/withdraw', authenticate, requireRole('admin'), async (req, res) => {
+  const { account_id, amount, entry_date, reference_number, description } = req.body;
+  if (!account_id || !(Number(amount) > 0) || !entry_date) {
+    return res.status(400).json({ error: 'account_id, amount, and entry_date are required' });
+  }
+  try {
+    const row = await withdrawToCash({
+      accountId: account_id,
+      amount,
+      entryDate: entry_date,
+      branchId: getEffectiveBranchId(req),
+      referenceNumber: reference_number,
+      description,
+      createdBy: req.user?.fullName || req.user?.username || 'admin',
+    });
+    res.status(201).json(row);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
+
+// Manual wallet top-up / collection recorded onto an account (not cash till)
+router.post('/credit', authenticate, requireRole('admin'), async (req, res) => {
+  const { account_id, amount, entry_date, reference_number, description, entry_type } = req.body;
+  if (!account_id || !(Number(amount) > 0) || !entry_date) {
+    return res.status(400).json({ error: 'account_id, amount, and entry_date are required' });
+  }
+  try {
+    const row = await postLedgerEntry({
+      accountId: account_id,
+      branchId: getEffectiveBranchId(req),
+      entryDate: entry_date,
+      entryType: entry_type === 'adjustment_in' ? ENTRY_TYPES.ADJUSTMENT_IN : ENTRY_TYPES.COLLECTION_IN,
+      direction: 'in',
+      amount,
+      referenceNumber: reference_number,
+      description: description || 'Wallet credit',
+      createdBy: req.user?.fullName || req.user?.username || 'admin',
+    });
+    res.status(201).json(row);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 

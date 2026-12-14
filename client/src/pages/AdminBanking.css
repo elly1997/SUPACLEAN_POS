@@ -1,7 +1,124 @@
 .admin-banking {
   padding: 32px;
-  max-width: 900px;
+  max-width: 1100px;
   margin: 0 auto;
+}
+
+.banking-header-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.banking-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.banking-kpi {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.banking-kpi-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.banking-kpi strong {
+  font-size: 1.25rem;
+  color: var(--text-primary);
+}
+
+.banking-kpi-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.banking-filters {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.banking-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.banking-filters select {
+  min-width: 160px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.account-meta {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.account-balance {
+  display: block;
+  margin-top: 6px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.banking-move-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
+  margin: 8px 0 0;
+}
+
+.banking-ledger-table-wrap {
+  overflow-x: auto;
+}
+
+.banking-ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.banking-ledger-table th,
+.banking-ledger-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border-color);
+  vertical-align: top;
+}
+
+.banking-ledger-table th {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.banking-ledger-table .dir-in {
+  color: var(--success-color, #16a34a);
+  font-weight: 600;
+}
+
+.banking-ledger-table .dir-out {
+  color: var(--danger-color, #dc2626);
+  font-weight: 600;
 }
 
 /* .banking-header: designKitPage.css */

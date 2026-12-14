@@ -60,6 +60,22 @@ async function ensure() {
       []
     );
 
+    // Database-level guarantee against duplicate marketing SMS, even with several server
+    // instances: the same message (hash+day key) can be claimed once per phone number.
+    // Failed sends drop out of the index, so they can still be retried.
+    try {
+      await db.run(
+        `CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_marketing_once
+         ON notifications (recipient, dedupe_key)
+         WHERE notification_type = 'sms_marketing'
+           AND dedupe_key LIKE 'mkt:%'
+           AND status IN ('pending', 'sent', 'logged')`,
+        []
+      );
+    } catch (idxErr) {
+      console.error('ERROR:  marketing SMS unique index failed:', idxErr.message);
+    }
+
     console.log('OK:  sms marketing schema ready');
   } catch (err) {
     console.error('ERROR:  ensureSmsMarketingSchema failed:', err.message);

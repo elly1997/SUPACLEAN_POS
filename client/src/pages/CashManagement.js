@@ -14,6 +14,7 @@ import {
   createBankDeposit,
   deleteBankDeposit,
   getActiveBankAccounts,
+  getMyBankBalances,
   getCashSummaryRange,
   getUnreconciledClosings,
   saveOpeningSession,
@@ -65,6 +66,7 @@ const CashManagement = () => {
     notes: ''
   });
   const [activeBankAccounts, setActiveBankAccounts] = useState([]);
+  const [myBalances, setMyBalances] = useState(null);
   const [manualWhatsAppReport, setManualWhatsAppReport] = useState(null);
   const [reportStartDate, setReportStartDate] = useState('');
   const [reportEndDate, setReportEndDate] = useState('');
@@ -100,8 +102,21 @@ const CashManagement = () => {
   }, [selectedBranchId, activeDate]);
 
   useEffect(() => {
-    getActiveBankAccounts().then((res) => setActiveBankAccounts(res.data || [])).catch(() => setActiveBankAccounts([]));
-  }, []);
+    // Deposits go to bank accounts only (branch M-Pesa is not a deposit target here)
+    getActiveBankAccounts({ account_type: 'bank' })
+      .then((res) => setActiveBankAccounts(res.data || []))
+      .catch(() => setActiveBankAccounts([]));
+  }, [selectedBranchId]);
+
+  useEffect(() => {
+    const params =
+      isAdmin && selectedBranchId != null && selectedBranchId !== ''
+        ? { branch_id: selectedBranchId }
+        : undefined;
+    getMyBankBalances(params)
+      .then((res) => setMyBalances(res.data || null))
+      .catch(() => setMyBalances(null));
+  }, [selectedBranchId, isAdmin]);
 
   useEffect(() => {
     if (!summary) return;
@@ -1179,6 +1194,39 @@ const CashManagement = () => {
       {summary.all_branches && (
         <div className="all-branches-notice" role="status">
           Viewing consolidated totals for all branches. Select a branch above to reconcile or add deposits.
+        </div>
+      )}
+
+      {myBalances && !summary.all_branches && (
+        <div className="wallet-balances-panel" aria-label="Branch account balances">
+          <h2 className="wallet-balances-heading">Account balances</h2>
+          <div className="wallet-balances-grid">
+            <div className="wallet-balance-card mpesa">
+              <span className="label">{myBalances.mpesa?.[0]?.name || 'Branch M-Pesa'}</span>
+              <strong>TSh {Number(myBalances.mpesa_balance || 0).toLocaleString()}</strong>
+              {!myBalances.mpesa?.length && (
+                <small>No M-Pesa wallet assigned — ask admin</small>
+              )}
+              {myBalances.mpesa?.[0]?.account_number && (
+                <small>{myBalances.mpesa[0].account_number}</small>
+              )}
+            </div>
+            <div className="wallet-balance-card bank">
+              <span className="label">Bank accounts</span>
+              <strong>TSh {Number(myBalances.bank_balance || 0).toLocaleString()}</strong>
+              {myBalances.bank?.length > 0 && (
+                <small>
+                  {myBalances.bank.map((a) => a.name).filter(Boolean).slice(0, 3).join(', ')}
+                  {myBalances.bank.length > 3 ? '…' : ''}
+                </small>
+              )}
+            </div>
+          </div>
+          {!isAdmin && (
+            <p className="wallet-balances-note">
+              Read-only for your branch. Admin views and manages all wallets under Banking.
+            </p>
+          )}
         </div>
       )}
 
