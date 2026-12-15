@@ -80,6 +80,18 @@ async function ensure() {
        ON banking_ledger (bank_deposit_id)`,
       []
     );
+    await db.run(`ALTER TABLE banking_ledger ADD COLUMN IF NOT EXISTS transaction_id INTEGER`, []);
+    await db.run(`ALTER TABLE banking_ledger ADD COLUMN IF NOT EXISTS order_id INTEGER`, []);
+    await db.run(
+      `CREATE INDEX IF NOT EXISTS idx_banking_ledger_transaction
+       ON banking_ledger (transaction_id)`,
+      []
+    );
+    await db.run(
+      `CREATE INDEX IF NOT EXISTS idx_banking_ledger_order
+       ON banking_ledger (order_id)`,
+      []
+    );
 
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS opening_cash_declared NUMERIC(14,2)', []);
     await db.run('ALTER TABLE daily_cash_summaries ADD COLUMN IF NOT EXISTS opening_variance NUMERIC(14,2) NOT NULL DEFAULT 0', []);

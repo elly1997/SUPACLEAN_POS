@@ -1415,6 +1415,28 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
     }
 
     await client.query('COMMIT');
+
+    // Credit branch M-Pesa for mobile money paid at create (after commit)
+    try {
+      const { maybePostMobileMoneyFromPayment } = require('../utils/bankingLedger');
+      for (const item of results) {
+        const o = item?.order;
+        const paid = Number(o?.paid_amount) || 0;
+        if (!(paid > 0) || !o?.branch_id) continue;
+        await maybePostMobileMoneyFromPayment({
+          paymentMethod: o.payment_method,
+          orderId: o.id,
+          branchId: o.branch_id,
+          date: String(finalOrderDateIso || '').slice(0, 10),
+          amount: paid,
+          receiptNumber: o.receipt_number,
+          createdBy: created_by || 'System',
+        });
+      }
+    } catch (walletErr) {
+      console.error('[orders/batch] mobile money wallet credit failed:', walletErr.message);
+    }
+
     const payload = {
       receipt_number: sharedReceiptNumber,
       items: results,
@@ -1648,13 +1670,27 @@ router.post('/', authenticate, requireBranchAccess(), requirePermission('canCrea
           // Record transaction for advances only. paid_full at order entry is counted in daily
           // cash_sales (orders); logging payment_received here too would double-count book_sales.
           if (final_paid_amount > 0 && payment_status === 'advance') {
-            recordPaymentTransaction(orderObj, final_paid_amount, payment_method || 'cash', created_by || 'System')
+            recordPaymentTransaction(orderObj, final_paid_amount, payment_method || 'cash', created_by || 'System', finalOrderDateIso)
               .then((transactionId) => {
                 console.log(`OK:  Payment transaction recorded: Transaction ID ${transactionId} for Order ${orderId}`);
               })
               .catch((err) => {
                 console.error('Error recording payment transaction:', err);
               });
+          } else if (final_paid_amount > 0) {
+            // paid_full (or other) at create: still credit branch M-Pesa when paid via mobile money
+            const { maybePostMobileMoneyFromPayment } = require('../utils/bankingLedger');
+            maybePostMobileMoneyFromPayment({
+              paymentMethod: payment_method || 'cash',
+              orderId,
+              branchId,
+              date: String(finalOrderDateIso || '').slice(0, 10),
+              amount: final_paid_amount,
+              receiptNumber: finalReceiptNumber,
+              createdBy: created_by || 'System',
+            }).catch((err) => {
+              console.error('Error posting mobile money to branch wallet:', err.message);
+            });
           }
 
           // Log payment creation to audit log (awaited: a void with no audit trail is worse than a slow response)

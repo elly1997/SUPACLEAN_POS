@@ -238,6 +238,14 @@ async function voidReceiptByNumber(receiptNumber, options = {}) {
       );
     }
 
+    // Drop wallet collection credits for voided mobile money (branch M-Pesa balances)
+    try {
+      const { removeOrderIdsCollectionLedgerPosts } = require('./bankingLedger');
+      await removeOrderIdsCollectionLedgerPosts(orderIds);
+    } catch (ledgerErr) {
+      console.error('[void] banking ledger cleanup failed:', ledgerErr.message);
+    }
+
     await client.query(
       `INSERT INTO payment_audit_log
          (order_id, action, old_payment_status, new_payment_status,

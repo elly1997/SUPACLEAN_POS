@@ -6,6 +6,7 @@ const db = require('../database/query');
 const { convertQuery } = require('../database/query');
 const {
   recordPaymentTransactionClient,
+  creditBranchWalletAfterPayment,
   logPaymentChangeClient,
 } = require('./paymentTransactions');
 
@@ -226,6 +227,22 @@ async function applyReceiptPaymentAtomic({
     }
 
     await client.query('COMMIT');
+
+    // After commit: credit branch M-Pesa wallet for mobile money collections
+    if (transactionId && payAmount > 0) {
+      await creditBranchWalletAfterPayment({
+        transactionId,
+        order: {
+          id: firstOrder.id,
+          receipt_number: firstOrder.receipt_number,
+          branch_id: firstOrder.branch_id || null,
+        },
+        paymentAmount: payAmount,
+        paymentMethod,
+        createdBy: changedBy,
+        paymentTimestampIso,
+      });
+    }
 
     return {
       ok: true,

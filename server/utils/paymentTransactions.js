@@ -5,6 +5,7 @@
  */
 
 const db = require('../database/query');
+const { maybePostMobileMoneyFromPayment } = require('./bankingLedger');
 
 /**
  * Record payment transaction in transactions table
@@ -36,10 +37,52 @@ async function recordPaymentTransactionClient(client, order, paymentAmount, paym
   return id;
 }
 
+async function creditBranchWalletAfterPayment({
+  transactionId,
+  order,
+  paymentAmount,
+  paymentMethod,
+  createdBy = 'System',
+  paymentTimestampIso = null,
+}) {
+  const branchId = order?.branch_id;
+  if (branchId == null) return;
+  const date =
+    paymentTimestampIso && String(paymentTimestampIso).slice(0, 10)
+      ? String(paymentTimestampIso).slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+  await maybePostMobileMoneyFromPayment({
+    paymentMethod,
+    transactionId,
+    orderId: order?.id ?? null,
+    branchId,
+    date,
+    amount: paymentAmount,
+    receiptNumber: order?.receipt_number || null,
+    createdBy,
+  });
+}
+
 async function recordPaymentTransaction(order, paymentAmount, paymentMethod, createdBy = 'System', paymentTimestampIso = null) {
   const client = await db.getPool().connect();
   try {
-    return await recordPaymentTransactionClient(client, order, paymentAmount, paymentMethod, createdBy, paymentTimestampIso);
+    const id = await recordPaymentTransactionClient(
+      client,
+      order,
+      paymentAmount,
+      paymentMethod,
+      createdBy,
+      paymentTimestampIso
+    );
+    await creditBranchWalletAfterPayment({
+      transactionId: id,
+      order,
+      paymentAmount,
+      paymentMethod,
+      createdBy,
+      paymentTimestampIso,
+    });
+    return id;
   } finally {
     client.release();
   }
@@ -124,6 +167,7 @@ async function logPaymentChange(auditData) {
 module.exports = {
   recordPaymentTransaction,
   recordPaymentTransactionClient,
+  creditBranchWalletAfterPayment,
   checkDuplicatePayment,
   getTotalPaymentsForOrder,
   logPaymentChange,

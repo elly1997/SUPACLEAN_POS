@@ -107,28 +107,60 @@ router.post('/', requireBranchAccess(), requirePermission('canManageCash'), asyn
   }
   
   const displayName = bank_name && bank_name.trim() ? bank_name.trim() : null;
-  
+  const accountId =
+    bank_account_id != null && bank_account_id !== '' ? Number(bank_account_id) : null;
+
+  if (accountId != null) {
+    const account = await db.get(
+      `SELECT id, name, account_type, branch_id, COALESCE(is_active, TRUE) AS is_active
+       FROM bank_accounts WHERE id = ?`,
+      [accountId]
+    );
+    if (!account) {
+      return res.status(400).json({ error: 'Selected bank / wallet account was not found' });
+    }
+    if (!account.is_active) {
+      return res.status(400).json({ error: 'Selected account is inactive' });
+    }
+    // Branch deposits may credit company-wide banks or the branch's own wallet
+    if (
+      account.branch_id != null &&
+      Number(account.branch_id) !== Number(branchId)
+    ) {
+      return res.status(400).json({
+        error: 'That account belongs to another branch. Choose a company bank or this branch’s wallet.',
+      });
+    }
+  }
+
   try {
     const result = await db.run(
       `INSERT INTO bank_deposits (date, amount, reference_number, bank_name, bank_account_id, notes, created_by, branch_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-      [date, amount, reference_number || null, displayName, bank_account_id || null, notes || null, created_by || null, branchId]
+      [date, amount, reference_number || null, displayName, accountId, notes || null, created_by || null, branchId]
     );
     const newId = result.lastID ?? result.row?.id;
-    if (newId && bank_account_id) {
+    if (newId && accountId) {
       try {
         await postBankDepositIn({
           depositId: newId,
-          accountId: bank_account_id,
+          accountId,
           branchId,
           date: depositDate,
           amount,
           referenceNumber: reference_number,
-          description: notes || `Cash deposit to bank`,
+          description: notes || `Cash deposit · branch ${branchId}`,
           createdBy: created_by || req.user?.fullName || req.user?.username || null,
         });
       } catch (ledgerErr) {
         console.error('[bank-deposits] ledger credit failed:', ledgerErr.message);
+        // Roll back deposit if wallet credit fails so balances stay truthful
+        try {
+          await db.run('DELETE FROM bank_deposits WHERE id = ?', [newId]);
+        } catch (_) { /* ignore */ }
+        return res.status(500).json({
+          error: `Deposit not saved — could not credit account: ${ledgerErr.message}`,
+        });
       }
     }
     const deposit = await db.get(
@@ -176,8 +208,38 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageCash'), as
       return;
     }
 
+    const accountId =
+      bank_account_id != null && bank_account_id !== '' ? Number(bank_account_id) : null;
+    const depositBranchId = previous.branch_id != null ? previous.branch_id : branchId;
+    if (accountId != null) {
+      const account = await db.get(
+        `SELECT id, branch_id, COALESCE(is_active, TRUE) AS is_active FROM bank_accounts WHERE id = ?`,
+        [accountId]
+      );
+      if (!account) {
+        return res.status(400).json({ error: 'Selected bank / wallet account was not found' });
+      }
+      if (
+        account.branch_id != null &&
+        depositBranchId != null &&
+        Number(account.branch_id) !== Number(depositBranchId)
+      ) {
+        return res.status(400).json({
+          error: 'That account belongs to another branch. Choose a company bank or this branch’s wallet.',
+        });
+      }
+    }
+
     let query = `UPDATE bank_deposits SET date = ?, amount = ?, reference_number = ?, bank_name = ?, bank_account_id = ?, notes = ? WHERE id = ?`;
-    const params = [date, amount, reference_number || null, (bank_name && bank_name.trim()) || null, bank_account_id || null, notes || null, id];
+    const params = [
+      date,
+      amount,
+      reference_number || null,
+      (bank_name && bank_name.trim()) || null,
+      accountId,
+      notes || null,
+      id,
+    ];
     if (branchId != null) {
       query += ' AND branch_id = ?';
       params.push(branchId);
@@ -194,20 +256,23 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageCash'), as
     );
     try {
       await removeDepositLedgerPosts(Number(id));
-      if (bank_account_id) {
+      if (accountId) {
         await postBankDepositIn({
           depositId: Number(id),
-          accountId: bank_account_id,
-          branchId: previous.branch_id != null ? previous.branch_id : branchId,
+          accountId,
+          branchId: depositBranchId,
           date: String(date).trim().slice(0, 10),
           amount,
           referenceNumber: reference_number,
-          description: notes || `Cash deposit to bank`,
+          description: notes || `Cash deposit · branch ${depositBranchId}`,
           createdBy: req.user?.fullName || req.user?.username || null,
         });
       }
     } catch (ledgerErr) {
       console.error('[bank-deposits] ledger update failed:', ledgerErr.message);
+      return res.status(500).json({
+        error: `Deposit updated but ledger credit failed: ${ledgerErr.message}`,
+      });
     }
     const bid = previous.branch_id != null ? previous.branch_id : branchId;
     const newDay = String(date).trim().slice(0, 10);

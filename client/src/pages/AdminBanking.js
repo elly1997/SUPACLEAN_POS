@@ -29,7 +29,7 @@ const emptyAccountForm = {
 };
 
 const emptyMoveForm = {
-  kind: 'transfer', // transfer | withdraw | credit
+  kind: 'transfer',
   from_account_id: '',
   to_account_id: '',
   account_id: '',
@@ -45,14 +45,14 @@ const AdminBanking = () => {
   const { isAdmin } = useAuth();
   const { showToast, ToastContainer } = useToast();
   const [accounts, setAccounts] = useState([]);
+  const [allAccounts, setAllAccounts] = useState([]);
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [filterType, setFilterType] = useState('all');
   const [filterBranch, setFilterBranch] = useState('all');
+  const [workspace, setWorkspace] = useState('accounts'); // accounts | move | export
   const [showForm, setShowForm] = useState(false);
   const [editingAccount, setEditingAccount] = useState(null);
   const [form, setForm] = useState(emptyAccountForm);
-  const [showMove, setShowMove] = useState(false);
   const [moveForm, setMoveForm] = useState(emptyMoveForm);
   const [saving, setSaving] = useState(false);
   const [statementAccountId, setStatementAccountId] = useState('all');
@@ -67,18 +67,22 @@ const AdminBanking = () => {
   const loadAccounts = useCallback(async () => {
     try {
       setLoading(true);
-      const params = {};
-      if (filterType !== 'all') params.account_type = filterType;
-      if (filterBranch !== 'all') params.branch_id = filterBranch;
-      const accRes = await getBankAccounts(params);
-      setAccounts(accRes.data || []);
+      const filterParams = {};
+      if (filterBranch !== 'all') filterParams.branch_id = filterBranch;
+      const [filteredRes, allRes] = await Promise.all([
+        getBankAccounts(filterParams),
+        getBankAccounts({}),
+      ]);
+      setAccounts(filteredRes.data || []);
+      setAllAccounts(allRes.data || []);
     } catch (err) {
       showToast('Error loading banking data: ' + (err.response?.data?.error || err.message), 'error');
       setAccounts([]);
+      setAllAccounts([]);
     } finally {
       setLoading(false);
     }
-  }, [filterType, filterBranch, showToast]);
+  }, [filterBranch, showToast]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -95,16 +99,29 @@ const AdminBanking = () => {
     loadAccounts();
   }, [isAdmin, loadAccounts]);
 
-  const totals = useMemo(() => {
+  const { bankAccounts, mpesaAccounts, totals } = useMemo(() => {
     const bank = accounts.filter((a) => a.account_type !== 'mpesa');
     const mpesa = accounts.filter((a) => a.account_type === 'mpesa');
     return {
-      bankBalance: bank.reduce((s, a) => s + Number(a.balance || 0), 0),
-      mpesaBalance: mpesa.reduce((s, a) => s + Number(a.balance || 0), 0),
-      bankCount: bank.length,
-      mpesaCount: mpesa.length,
+      bankAccounts: bank,
+      mpesaAccounts: mpesa,
+      totals: {
+        bankBalance: bank.reduce((s, a) => s + Number(a.balance || 0), 0),
+        mpesaBalance: mpesa.reduce((s, a) => s + Number(a.balance || 0), 0),
+        bankCount: bank.length,
+        mpesaCount: mpesa.length,
+        totalBalance: accounts.reduce((s, a) => s + Number(a.balance || 0), 0),
+      },
     };
   }, [accounts]);
+
+  const moveAccountOptions = allAccounts.length ? allAccounts : accounts;
+
+  const closeAccountForm = () => {
+    setShowForm(false);
+    setEditingAccount(null);
+    setForm(emptyAccountForm);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -134,9 +151,7 @@ const AdminBanking = () => {
         await createBankAccount(payload);
         showToast('Account added', 'success');
       }
-      setShowForm(false);
-      setEditingAccount(null);
-      setForm(emptyAccountForm);
+      closeAccountForm();
       loadAccounts();
     } catch (err) {
       showToast(err.response?.data?.error || err.message || 'Error saving', 'error');
@@ -157,6 +172,7 @@ const AdminBanking = () => {
       is_active: account.is_active !== false && account.is_active !== 0,
     });
     setShowForm(true);
+    setWorkspace('accounts');
   };
 
   const handleDelete = async (account) => {
@@ -165,11 +181,7 @@ const AdminBanking = () => {
       await deleteBankAccount(account.id);
       showToast('Account deleted', 'success');
       loadAccounts();
-      if (editingAccount && editingAccount.id === account.id) {
-        setShowForm(false);
-        setEditingAccount(null);
-        setForm(emptyAccountForm);
-      }
+      if (editingAccount && editingAccount.id === account.id) closeAccountForm();
     } catch (err) {
       showToast(err.response?.data?.error || err.message || 'Error deleting', 'error');
     }
@@ -211,9 +223,8 @@ const AdminBanking = () => {
           reference_number: moveForm.reference_number || null,
           description: moveForm.description || null,
         });
-        showToast('Wallet credit recorded', 'success');
+        showToast('Manual credit recorded', 'success');
       }
-      setShowMove(false);
       setMoveForm({ ...emptyMoveForm, entry_date: getBusinessTodayYmd() });
       loadAccounts();
     } catch (err) {
@@ -297,7 +308,7 @@ const AdminBanking = () => {
         statementAccountId === 'all'
           ? 'all-accounts'
           : String(
-              accounts.find((acc) => String(acc.id) === String(statementAccountId))?.name ||
+              moveAccountOptions.find((acc) => String(acc.id) === String(statementAccountId))?.name ||
                 `account-${statementAccountId}`
             )
               .replace(/[^\w\-]+/g, '_')
@@ -316,6 +327,38 @@ const AdminBanking = () => {
     }
   };
 
+  const renderAccountRow = (acc) => (
+    <li
+      key={acc.id}
+      className={`banking-account-row${acc.is_active === false || acc.is_active === 0 ? ' is-inactive' : ''}`}
+    >
+      <div className="banking-account-main">
+        <div className="banking-account-title">
+          <StatusBadge tone={acc.account_type === 'mpesa' ? 'info' : 'success'}>
+            {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'}
+          </StatusBadge>
+          <strong>{acc.name}</strong>
+        </div>
+        <div className="banking-account-meta">
+          {acc.account_number ? <span>{acc.account_number}</span> : null}
+          <span>{acc.branch_name || 'Company-wide'}</span>
+          {(acc.is_active === false || acc.is_active === 0) && <span>Inactive</span>}
+        </div>
+      </div>
+      <div className="banking-account-side">
+        <span className="banking-account-balance">{fmt(acc.balance)}</span>
+        <div className="banking-account-actions">
+          <Button size="sm" variant="secondary" onClick={() => handleEdit(acc)}>
+            Edit
+          </Button>
+          <Button size="sm" variant="danger" onClick={() => handleDelete(acc)}>
+            Delete
+          </Button>
+        </div>
+      </div>
+    </li>
+  );
+
   if (!isAdmin) {
     return (
       <div className="admin-banking">
@@ -332,56 +375,43 @@ const AdminBanking = () => {
       <ToastContainer />
       <PageHeader
         title="Banking"
-        subtitle="Company bank accounts and per-branch M-Pesa wallets. Expenses paid from these accounts feed monthly profit; transfers and withdrawals keep balances accurate."
+        subtitle="Company banks and each branch’s M-Pesa wallet. Customer mobile money and cash deposits update these balances automatically."
         actions={(
-          <div className="banking-header-actions">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setMoveForm({ ...emptyMoveForm, entry_date: getBusinessTodayYmd() });
-                setShowMove(true);
-              }}
-            >
-              Transfer / Withdraw
-            </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                setEditingAccount(null);
-                setForm(emptyAccountForm);
-                setShowForm(true);
-              }}
-            >
-              + Add Account
-            </Button>
-          </div>
+          <Button
+            variant="primary"
+            onClick={() => {
+              setEditingAccount(null);
+              setForm(emptyAccountForm);
+              setShowForm(true);
+              setWorkspace('accounts');
+            }}
+          >
+            + Add account
+          </Button>
         )}
       />
 
       <div className="banking-kpi-row">
         <div className="banking-kpi">
-          <span className="banking-kpi-label">Bank balance</span>
+          <span className="banking-kpi-label">Total</span>
+          <strong>{fmt(totals.totalBalance)}</strong>
+          <span className="banking-kpi-sub">All wallets in view</span>
+        </div>
+        <div className="banking-kpi banking-kpi--bank">
+          <span className="banking-kpi-label">Company banks</span>
           <strong>{fmt(totals.bankBalance)}</strong>
           <span className="banking-kpi-sub">{totals.bankCount} account(s)</span>
         </div>
-        <div className="banking-kpi">
-          <span className="banking-kpi-label">M-Pesa balance</span>
+        <div className="banking-kpi banking-kpi--mpesa">
+          <span className="banking-kpi-label">Branch M-Pesa</span>
           <strong>{fmt(totals.mpesaBalance)}</strong>
           <span className="banking-kpi-sub">{totals.mpesaCount} wallet(s)</span>
         </div>
       </div>
 
-      <div className="banking-filters">
-        <label>
-          Type
-          <select value={filterType} onChange={(e) => setFilterType(e.target.value)}>
-            <option value="all">All</option>
-            <option value="bank">Bank</option>
-            <option value="mpesa">M-Pesa</option>
-          </select>
-        </label>
-        <label>
-          Branch
+      <div className="banking-toolbar">
+        <label className="banking-branch-filter">
+          Branch view
           <select value={filterBranch} onChange={(e) => setFilterBranch(e.target.value)}>
             <option value="all">All branches</option>
             {branches.map((b) => (
@@ -389,125 +419,281 @@ const AdminBanking = () => {
             ))}
           </select>
         </label>
+        <nav className="banking-tabs" aria-label="Banking sections">
+          <button
+            type="button"
+            className={`banking-tab${workspace === 'accounts' ? ' is-active' : ''}`}
+            onClick={() => setWorkspace('accounts')}
+          >
+            Accounts
+          </button>
+          <button
+            type="button"
+            className={`banking-tab${workspace === 'move' ? ' is-active' : ''}`}
+            onClick={() => setWorkspace('move')}
+          >
+            Move money
+          </button>
+          <button
+            type="button"
+            className={`banking-tab${workspace === 'export' ? ' is-active' : ''}`}
+            onClick={() => setWorkspace('export')}
+          >
+            Statements
+          </button>
+        </nav>
       </div>
 
       {showForm && (
-        <SurfaceCard className="banking-form-card" title={editingAccount ? 'Edit Account' : 'New Account'}>
-          <form onSubmit={handleSubmit}>
-            <div className="form-group">
-              <label>Type *</label>
-              <select
-                value={form.account_type}
-                onChange={(e) => setForm({ ...form, account_type: e.target.value })}
-              >
-                <option value="bank">Bank account</option>
-                <option value="mpesa">M-Pesa / mobile money</option>
-              </select>
+        <div className="banking-modal-backdrop" role="presentation" onClick={closeAccountForm}>
+          <div
+            className="banking-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="banking-account-form-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="banking-modal-header">
+              <h2 id="banking-account-form-title">
+                {editingAccount ? 'Edit account' : 'New account'}
+              </h2>
+              <button type="button" className="banking-modal-close" onClick={closeAccountForm} aria-label="Close">
+                ×
+              </button>
             </div>
-            <div className="form-group">
-              <label>Name *</label>
-              <input
-                type="text"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder={form.account_type === 'mpesa' ? 'e.g. Ngusero M-Pesa' : 'e.g. CRDB Main'}
-                required
-              />
-            </div>
-            <div className="form-group">
-              <label>{form.account_type === 'mpesa' ? 'Phone / Till / Paybill' : 'Account number'} (optional)</label>
-              <input
-                type="text"
-                value={form.account_number}
-                onChange={(e) => setForm({ ...form, account_number: e.target.value })}
-              />
-            </div>
-            <div className="form-group">
-              <label>Branch {form.account_type === 'mpesa' ? '*' : '(optional — leave blank for company-wide)'}</label>
-              <select
-                value={form.branch_id}
-                onChange={(e) => setForm({ ...form, branch_id: e.target.value })}
-                required={form.account_type === 'mpesa'}
-              >
-                <option value="">Company-wide / none</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>{b.name}</option>
-                ))}
-              </select>
-            </div>
-            <div className="form-group">
-              <label>Opening balance (TSh)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.opening_balance}
-                onChange={(e) => setForm({ ...form, opening_balance: e.target.value })}
-              />
-            </div>
-            <div className="form-group">
-              <label>Notes</label>
-              <input
-                type="text"
-                value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              />
-            </div>
-            {editingAccount && (
-              <div className="form-group checkbox-group">
-                <label>
+            <form onSubmit={handleSubmit} className="banking-modal-body">
+              <div className="banking-form-grid">
+                <div className="form-group">
+                  <label>Type *</label>
+                  <select
+                    value={form.account_type}
+                    onChange={(e) => setForm({ ...form, account_type: e.target.value })}
+                  >
+                    <option value="bank">Company bank account</option>
+                    <option value="mpesa">Branch M-Pesa / mobile money</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>Name *</label>
                   <input
-                    type="checkbox"
-                    checked={form.is_active}
-                    onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
+                    type="text"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    placeholder={form.account_type === 'mpesa' ? 'e.g. Ngusero M-Pesa' : 'e.g. CRDB Main'}
+                    required
                   />
-                  {' '}Active (show in expense / deposit dropdowns)
-                </label>
+                </div>
+                <div className="form-group">
+                  <label>
+                    {form.account_type === 'mpesa' ? 'Phone / Till / Paybill' : 'Account number'} (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={form.account_number}
+                    onChange={(e) => setForm({ ...form, account_number: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>
+                    Branch {form.account_type === 'mpesa' ? '*' : '(optional — blank = company-wide)'}
+                  </label>
+                  <select
+                    value={form.branch_id}
+                    onChange={(e) => setForm({ ...form, branch_id: e.target.value })}
+                    required={form.account_type === 'mpesa'}
+                  >
+                    <option value="">Company-wide / none</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>Opening balance (TSh)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={form.opening_balance}
+                    onChange={(e) => setForm({ ...form, opening_balance: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Notes</label>
+                  <input
+                    type="text"
+                    value={form.notes}
+                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                  />
+                </div>
               </div>
-            )}
-            <div className="form-actions">
-              <Button type="submit" variant="primary" disabled={saving}>
-                {saving ? 'Saving…' : editingAccount ? 'Update' : 'Add'}
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setShowForm(false);
-                  setEditingAccount(null);
-                  setForm(emptyAccountForm);
-                }}
-              >
-                Cancel
-              </Button>
-            </div>
-          </form>
-        </SurfaceCard>
+              {editingAccount && (
+                <div className="form-group checkbox-group">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={form.is_active}
+                      onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
+                    />
+                    {' '}Active (show in expense / deposit dropdowns)
+                  </label>
+                </div>
+              )}
+              <p className="banking-form-hint">
+                {form.account_type === 'mpesa'
+                  ? 'Customer mobile money paid at this branch credits this wallet automatically.'
+                  : 'Cash bank deposits that select this account credit it automatically.'}
+              </p>
+              <div className="form-actions">
+                <Button type="submit" variant="primary" disabled={saving}>
+                  {saving ? 'Saving…' : editingAccount ? 'Update' : 'Add account'}
+                </Button>
+                <Button variant="secondary" onClick={closeAccountForm}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
-      {showMove && (
-        <SurfaceCard className="banking-form-card" title="Record movement">
-          <form onSubmit={handleMoveSubmit}>
-            <div className="form-group">
-              <label>Movement type</label>
-              <select
-                value={moveForm.kind}
-                onChange={(e) => setMoveForm({ ...moveForm, kind: e.target.value })}
+      {workspace === 'accounts' && (
+        <div className="banking-accounts-workspace">
+          {loading ? (
+            <Loader message="Loading accounts…" fullPage={false} />
+          ) : (
+            <div className="banking-split">
+              <SurfaceCard
+                className="banking-list-card"
+                title="Company bank accounts"
+                actions={(
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setEditingAccount(null);
+                      setForm({ ...emptyAccountForm, account_type: 'bank' });
+                      setShowForm(true);
+                    }}
+                  >
+                    + Bank
+                  </Button>
+                )}
               >
-                <option value="transfer">Transfer between accounts</option>
-                <option value="withdraw">Withdraw to cash</option>
-                <option value="credit">Credit wallet (collection / top-up)</option>
-              </select>
+                <p className="banking-section-blurb">
+                  Shared company accounts. Branch cash deposits credit the bank you select on the deposit.
+                </p>
+                {bankAccounts.length === 0 ? (
+                  <EmptyState
+                    title="No bank accounts"
+                    description="Add a company bank account to receive cash deposits from branches."
+                  />
+                ) : (
+                  <ul className="banking-account-list">{bankAccounts.map(renderAccountRow)}</ul>
+                )}
+              </SurfaceCard>
+
+              <SurfaceCard
+                className="banking-list-card"
+                title="Branch M-Pesa wallets"
+                actions={(
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setEditingAccount(null);
+                      setForm({
+                        ...emptyAccountForm,
+                        account_type: 'mpesa',
+                        branch_id: filterBranch !== 'all' ? String(filterBranch) : '',
+                      });
+                      setShowForm(true);
+                    }}
+                  >
+                    + M-Pesa
+                  </Button>
+                )}
+              >
+                <p className="banking-section-blurb">
+                  One wallet per branch. Customer mobile money and M-Pesa expenses use that branch’s wallet only.
+                </p>
+                {mpesaAccounts.length === 0 ? (
+                  <EmptyState
+                    title="No M-Pesa wallets"
+                    description="Assign an M-Pesa account to each branch so collections and expenses post correctly."
+                  />
+                ) : (
+                  <ul className="banking-account-list">{mpesaAccounts.map(renderAccountRow)}</ul>
+                )}
+              </SurfaceCard>
             </div>
-            {moveForm.kind === 'transfer' ? (
-              <>
+          )}
+        </div>
+      )}
+
+      {workspace === 'move' && (
+        <SurfaceCard className="banking-list-card" title="Move money between wallets">
+          <p className="banking-section-blurb">
+            Use this for transfers (e.g. M-Pesa → bank), cash withdrawals from a wallet, or a rare manual top-up.
+            Day-to-day customer payments and cash deposits already update balances on their own.
+          </p>
+          <form onSubmit={handleMoveSubmit} className="banking-move-form">
+            <div className="banking-form-grid">
+              <div className="form-group">
+                <label>Action</label>
+                <select
+                  value={moveForm.kind}
+                  onChange={(e) => setMoveForm({ ...moveForm, kind: e.target.value })}
+                >
+                  <option value="transfer">Transfer between accounts</option>
+                  <option value="withdraw">Withdraw to cash</option>
+                  <option value="credit">Manual credit / top-up</option>
+                </select>
+              </div>
+              {moveForm.kind === 'transfer' ? (
+                <>
+                  <div className="form-group">
+                    <label>From *</label>
+                    <select
+                      value={moveForm.from_account_id}
+                      onChange={(e) => setMoveForm({ ...moveForm, from_account_id: e.target.value })}
+                      required
+                    >
+                      <option value="">Select…</option>
+                      {moveAccountOptions.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
+                          {a.branch_name ? ` (${a.branch_name})` : ''} · {fmt(a.balance)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>To *</label>
+                    <select
+                      value={moveForm.to_account_id}
+                      onChange={(e) => setMoveForm({ ...moveForm, to_account_id: e.target.value })}
+                      required
+                    >
+                      <option value="">Select…</option>
+                      {moveAccountOptions.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
+                          {a.branch_name ? ` (${a.branch_name})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              ) : (
                 <div className="form-group">
-                  <label>From *</label>
+                  <label>Account *</label>
                   <select
-                    value={moveForm.from_account_id}
-                    onChange={(e) => setMoveForm({ ...moveForm, from_account_id: e.target.value })}
+                    value={moveForm.account_id}
+                    onChange={(e) => setMoveForm({ ...moveForm, account_id: e.target.value })}
                     required
                   >
                     <option value="">Select…</option>
-                    {accounts.map((a) => (
+                    {moveAccountOptions.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
                         {a.branch_name ? ` (${a.branch_name})` : ''} · {fmt(a.balance)}
@@ -515,180 +701,118 @@ const AdminBanking = () => {
                     ))}
                   </select>
                 </div>
-                <div className="form-group">
-                  <label>To *</label>
-                  <select
-                    value={moveForm.to_account_id}
-                    onChange={(e) => setMoveForm({ ...moveForm, to_account_id: e.target.value })}
-                    required
-                  >
-                    <option value="">Select…</option>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
-                        {a.branch_name ? ` (${a.branch_name})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            ) : (
+              )}
               <div className="form-group">
-                <label>Account *</label>
-                <select
-                  value={moveForm.account_id}
-                  onChange={(e) => setMoveForm({ ...moveForm, account_id: e.target.value })}
+                <label>Amount (TSh) *</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={moveForm.amount}
+                  onChange={(e) => setMoveForm({ ...moveForm, amount: e.target.value })}
                   required
-                >
-                  <option value="">Select…</option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
-                      {a.branch_name ? ` (${a.branch_name})` : ''} · {fmt(a.balance)}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
-            )}
-            <div className="form-group">
-              <label>Amount (TSh) *</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={moveForm.amount}
-                onChange={(e) => setMoveForm({ ...moveForm, amount: e.target.value })}
-                required
-              />
+              <div className="form-group">
+                <label>Date *</label>
+                <input
+                  type="date"
+                  value={moveForm.entry_date}
+                  onChange={(e) => setMoveForm({ ...moveForm, entry_date: e.target.value })}
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label>Reference</label>
+                <input
+                  type="text"
+                  value={moveForm.reference_number}
+                  onChange={(e) => setMoveForm({ ...moveForm, reference_number: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label>Description</label>
+                <input
+                  type="text"
+                  value={moveForm.description}
+                  onChange={(e) => setMoveForm({ ...moveForm, description: e.target.value })}
+                />
+              </div>
             </div>
-            <div className="form-group">
-              <label>Date *</label>
-              <input
-                type="date"
-                value={moveForm.entry_date}
-                onChange={(e) => setMoveForm({ ...moveForm, entry_date: e.target.value })}
-                required
-              />
-            </div>
-            <div className="form-group">
-              <label>Reference</label>
-              <input
-                type="text"
-                value={moveForm.reference_number}
-                onChange={(e) => setMoveForm({ ...moveForm, reference_number: e.target.value })}
-              />
-            </div>
-            <div className="form-group">
-              <label>Description</label>
-              <input
-                type="text"
-                value={moveForm.description}
-                onChange={(e) => setMoveForm({ ...moveForm, description: e.target.value })}
-              />
-            </div>
-            <p className="banking-move-hint">
+            <p className="banking-form-hint">
               {moveForm.kind === 'withdraw'
-                ? 'Withdrawals reduce the wallet only (not recorded as a company expense). Record cash-in separately in Cash Management if needed.'
+                ? 'Withdrawals lower the wallet only — they are not company expenses. Record physical cash in Cash Management if needed.'
                 : moveForm.kind === 'transfer'
-                  ? 'Transfers move money between wallets. Company expenses paid from bank/M-Pesa are recorded on the Expenses page and hit monthly profit.'
-                  : 'Use credit for M-Pesa collections or top-ups recorded onto the branch wallet.'}
+                  ? 'Moves money between wallets (e.g. branch M-Pesa into a company bank). Expenses still go through the Expenses page.'
+                  : 'Manual credit for corrections or top-ups. Prefer automatic collection posting for normal customer M-Pesa.'}
             </p>
             <div className="form-actions">
               <Button type="submit" variant="primary" disabled={saving}>
                 {saving ? 'Saving…' : 'Save movement'}
               </Button>
-              <Button variant="secondary" onClick={() => setShowMove(false)}>Cancel</Button>
             </div>
           </form>
         </SurfaceCard>
       )}
 
-      <SurfaceCard className="banking-list-card" title="Accounts & balances">
-        {loading ? (
-          <Loader message="Loading…" fullPage={false} />
-        ) : accounts.length === 0 ? (
-          <EmptyState
-            title="No accounts yet"
-            description="Add a company bank account or a branch M-Pesa wallet to start tracking balances."
-          />
-        ) : (
-          <ul className="bank-accounts-list">
-            {accounts.map((acc) => (
-              <li key={acc.id} className={acc.is_active === false || acc.is_active === 0 ? 'inactive' : ''}>
-                <div className="account-info">
-                  <strong>
-                    <StatusBadge tone={acc.account_type === 'mpesa' ? 'info' : 'success'}>
-                      {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'}
-                    </StatusBadge>{' '}
-                    {acc.name}
-                  </strong>
-                  {acc.account_number && <span className="account-number">{acc.account_number}</span>}
-                  <span className="account-meta">
-                    {acc.branch_name || 'Company-wide'}
-                    {(acc.is_active === false || acc.is_active === 0) && ' · Inactive'}
-                  </span>
-                  <span className="account-balance">{fmt(acc.balance)}</span>
-                </div>
-                <div className="account-actions">
-                  <Button size="sm" variant="secondary" onClick={() => handleEdit(acc)}>Edit</Button>
-                  <Button size="sm" variant="danger" onClick={() => handleDelete(acc)}>Delete</Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </SurfaceCard>
-
-      <SurfaceCard className="banking-list-card" title="Download statement">
-        <p className="banking-statement-hint">
-          Export ledger movements as CSV for a date range. Uses the branch filter above when set.
-        </p>
-        <div className="banking-statement-form">
-          <label>
-            Account
-            <select
-              value={statementAccountId}
-              onChange={(e) => setStatementAccountId(e.target.value)}
-            >
-              <option value="all">All accounts (current filters)</option>
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {acc.name}
-                  {acc.branch_name ? ` · ${acc.branch_name}` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            From
-            <input
-              type="date"
-              value={statementStart}
-              max={statementEnd || undefined}
-              onChange={(e) => setStatementStart(e.target.value)}
-            />
-          </label>
-          <label>
-            To
-            <input
-              type="date"
-              value={statementEnd}
-              min={statementStart || undefined}
-              max={getBusinessTodayYmd()}
-              onChange={(e) => setStatementEnd(e.target.value)}
-            />
-          </label>
-          <div className="banking-statement-actions">
-            <Button
-              variant="primary"
-              onClick={downloadStatement}
-              disabled={downloadingStatement}
-            >
-              {downloadingStatement ? 'Preparing…' : 'Download CSV'}
-            </Button>
+      {workspace === 'export' && (
+        <SurfaceCard className="banking-list-card" title="Download statement">
+          <p className="banking-section-blurb">
+            Export ledger movements as CSV. Uses the branch filter above when a branch is selected.
+          </p>
+          <div className="banking-statement-form">
+            <label>
+              Account
+              <select
+                value={statementAccountId}
+                onChange={(e) => setStatementAccountId(e.target.value)}
+              >
+                <option value="all">All accounts in view</option>
+                {moveAccountOptions
+                  .filter((acc) =>
+                    filterBranch === 'all'
+                      ? true
+                      : acc.branch_id == null || String(acc.branch_id) === String(filterBranch)
+                  )
+                  .map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {acc.name}
+                      {acc.branch_name ? ` · ${acc.branch_name}` : ''}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label>
+              From
+              <input
+                type="date"
+                value={statementStart}
+                max={statementEnd || undefined}
+                onChange={(e) => setStatementStart(e.target.value)}
+              />
+            </label>
+            <label>
+              To
+              <input
+                type="date"
+                value={statementEnd}
+                min={statementStart || undefined}
+                max={getBusinessTodayYmd()}
+                onChange={(e) => setStatementEnd(e.target.value)}
+              />
+            </label>
+            <div className="banking-statement-actions">
+              <Button
+                variant="primary"
+                onClick={downloadStatement}
+                disabled={downloadingStatement}
+              >
+                {downloadingStatement ? 'Preparing…' : 'Download CSV'}
+              </Button>
+            </div>
           </div>
-        </div>
-      </SurfaceCard>
+        </SurfaceCard>
+      )}
     </div>
   );
 };

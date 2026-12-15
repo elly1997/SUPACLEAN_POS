@@ -98,6 +98,27 @@ async function listAccountsWithBalances({ branchId = null, accountType = null, a
   return out;
 }
 
+function isMobileMoneyMethod(method) {
+  const m = String(method || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+  return m === 'mobile_money' || m === 'mpesa' || m === 'm-pesa' || m === 'm_pesa';
+}
+
+async function getBranchMpesaAccount(branchId) {
+  if (branchId == null || branchId === '') return null;
+  return db.get(
+    `SELECT * FROM bank_accounts
+     WHERE account_type = 'mpesa'
+       AND branch_id = ?
+       AND COALESCE(is_active, TRUE) = TRUE
+     ORDER BY id ASC
+     LIMIT 1`,
+    [Number(branchId)]
+  );
+}
+
 async function postLedgerEntry({
   accountId,
   branchId = null,
@@ -108,6 +129,8 @@ async function postLedgerEntry({
   counterpartyAccountId = null,
   expenseId = null,
   bankDepositId = null,
+  transactionId = null,
+  orderId = null,
   referenceNumber = null,
   description = null,
   createdBy = null,
@@ -139,8 +162,9 @@ async function postLedgerEntry({
   const result = await db.run(
     `INSERT INTO banking_ledger (
        account_id, branch_id, entry_date, entry_type, direction, amount,
-       counterparty_account_id, expense_id, bank_deposit_id, reference_number, description, created_by
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+       counterparty_account_id, expense_id, bank_deposit_id, transaction_id, order_id,
+       reference_number, description, created_by
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     [
       Number(accountId),
       branchId != null ? Number(branchId) : account.branch_id || null,
@@ -151,6 +175,8 @@ async function postLedgerEntry({
       counterpartyAccountId != null ? Number(counterpartyAccountId) : null,
       expenseId != null ? Number(expenseId) : null,
       bankDepositId != null ? Number(bankDepositId) : null,
+      transactionId != null ? Number(transactionId) : null,
+      orderId != null ? Number(orderId) : null,
       referenceNumber || null,
       description || null,
       createdBy || null,
@@ -212,6 +238,124 @@ async function postBankDepositIn({ depositId, accountId, branchId, date, amount,
 async function removeDepositLedgerPosts(depositId) {
   if (depositId == null) return;
   await db.run(`DELETE FROM banking_ledger WHERE bank_deposit_id = ?`, [Number(depositId)]);
+}
+
+/**
+ * Credit the branch-assigned M-Pesa wallet when a customer pays via mobile money.
+ * Idempotent per transaction_id, or per order_id when no payment transaction row exists
+ * (e.g. paid_full at order create, which does not insert payment_received).
+ */
+async function postMobileMoneyCollection({
+  transactionId = null,
+  orderId = null,
+  branchId,
+  date,
+  amount,
+  receiptNumber = null,
+  createdBy = null,
+}) {
+  const amt = num(amount);
+  if (!(amt > 0) || branchId == null || branchId === '') return null;
+
+  if (transactionId != null) {
+    const existing = await db.get(
+      `SELECT id FROM banking_ledger
+       WHERE transaction_id = ? AND entry_type = ?
+       LIMIT 1`,
+      [Number(transactionId), ENTRY_TYPES.COLLECTION_IN]
+    );
+    if (existing?.id) return existing;
+  } else if (orderId != null) {
+    const existing = await db.get(
+      `SELECT id FROM banking_ledger
+       WHERE order_id = ? AND entry_type = ? AND transaction_id IS NULL
+       LIMIT 1`,
+      [Number(orderId), ENTRY_TYPES.COLLECTION_IN]
+    );
+    if (existing?.id) return existing;
+  }
+
+  const wallet = await getBranchMpesaAccount(branchId);
+  if (!wallet?.id) {
+    console.warn(
+      `[banking] No M-Pesa wallet for branch ${branchId}; mobile money TSh ${amt} not posted to ledger`
+    );
+    return null;
+  }
+
+  return postLedgerEntry({
+    accountId: wallet.id,
+    branchId,
+    entryDate: date,
+    entryType: ENTRY_TYPES.COLLECTION_IN,
+    direction: 'in',
+    amount: amt,
+    transactionId,
+    orderId,
+    referenceNumber: receiptNumber ? `Receipt ${receiptNumber}` : null,
+    description: receiptNumber
+      ? `Mobile money collection · ${receiptNumber}`
+      : 'Mobile money collection',
+    createdBy,
+  });
+}
+
+/** Soft wrapper: only posts when payment method is mobile money / M-Pesa. */
+async function maybePostMobileMoneyFromPayment({
+  paymentMethod,
+  transactionId = null,
+  orderId = null,
+  branchId,
+  date,
+  amount,
+  receiptNumber = null,
+  createdBy = null,
+}) {
+  if (!isMobileMoneyMethod(paymentMethod)) return null;
+  try {
+    return await postMobileMoneyCollection({
+      transactionId,
+      orderId,
+      branchId,
+      date,
+      amount,
+      receiptNumber,
+      createdBy,
+    });
+  } catch (err) {
+    console.error('[banking] mobile money ledger post failed:', err.message);
+    return null;
+  }
+}
+
+async function removeTransactionLedgerPosts(transactionId) {
+  if (transactionId == null) return;
+  await db.run(`DELETE FROM banking_ledger WHERE transaction_id = ?`, [Number(transactionId)]);
+}
+
+async function removeOrderCollectionLedgerPosts(orderId) {
+  if (orderId == null) return;
+  await db.run(
+    `DELETE FROM banking_ledger WHERE order_id = ? AND entry_type = ?`,
+    [Number(orderId), ENTRY_TYPES.COLLECTION_IN]
+  );
+}
+
+async function removeOrderIdsCollectionLedgerPosts(orderIds) {
+  const ids = (orderIds || []).map(Number).filter((n) => Number.isFinite(n));
+  if (!ids.length) return;
+  const placeholders = ids.map(() => '?').join(',');
+  await db.run(
+    `DELETE FROM banking_ledger
+     WHERE entry_type = ?
+       AND (
+         order_id IN (${placeholders})
+         OR transaction_id IN (
+           SELECT id FROM transactions WHERE order_id IN (${placeholders})
+         )
+       )`,
+    [ENTRY_TYPES.COLLECTION_IN, ...ids, ...ids]
+  );
 }
 
 /**
@@ -358,11 +502,18 @@ module.exports = {
   getAccountById,
   getAccountBalance,
   listAccountsWithBalances,
+  getBranchMpesaAccount,
+  isMobileMoneyMethod,
   postLedgerEntry,
   postExpensePayment,
   removeExpenseLedgerPosts,
   postBankDepositIn,
   removeDepositLedgerPosts,
+  postMobileMoneyCollection,
+  maybePostMobileMoneyFromPayment,
+  removeTransactionLedgerPosts,
+  removeOrderCollectionLedgerPosts,
+  removeOrderIdsCollectionLedgerPosts,
   transferBetweenAccounts,
   withdrawToCash,
   listLedgerEntries,
