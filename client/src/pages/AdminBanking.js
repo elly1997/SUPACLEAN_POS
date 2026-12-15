@@ -7,6 +7,7 @@ import {
   updateBankAccount,
   deleteBankAccount,
   getBankingLedgerAll,
+  getBankAccountLedger,
   transferBankAccount,
   withdrawBankAccount,
   creditBankAccount,
@@ -45,7 +46,6 @@ const AdminBanking = () => {
   const { showToast, ToastContainer } = useToast();
   const [accounts, setAccounts] = useState([]);
   const [branches, setBranches] = useState([]);
-  const [ledger, setLedger] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filterType, setFilterType] = useState('all');
   const [filterBranch, setFilterBranch] = useState('all');
@@ -55,6 +55,14 @@ const AdminBanking = () => {
   const [showMove, setShowMove] = useState(false);
   const [moveForm, setMoveForm] = useState(emptyMoveForm);
   const [saving, setSaving] = useState(false);
+  const [statementAccountId, setStatementAccountId] = useState('all');
+  const [statementStart, setStatementStart] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [statementEnd, setStatementEnd] = useState(() => getBusinessTodayYmd());
+  const [downloadingStatement, setDownloadingStatement] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -62,19 +70,11 @@ const AdminBanking = () => {
       const params = {};
       if (filterType !== 'all') params.account_type = filterType;
       if (filterBranch !== 'all') params.branch_id = filterBranch;
-      const [accRes, ledRes] = await Promise.all([
-        getBankAccounts(params),
-        getBankingLedgerAll({
-          ...(filterBranch !== 'all' ? { branch_id: filterBranch } : {}),
-          limit: 80,
-        }).catch(() => ({ data: [] })),
-      ]);
+      const accRes = await getBankAccounts(params);
       setAccounts(accRes.data || []);
-      setLedger(Array.isArray(ledRes.data) ? ledRes.data : []);
     } catch (err) {
       showToast('Error loading banking data: ' + (err.response?.data?.error || err.message), 'error');
       setAccounts([]);
-      setLedger([]);
     } finally {
       setLoading(false);
     }
@@ -220,6 +220,99 @@ const AdminBanking = () => {
       showToast(err.response?.data?.error || err.message || 'Error recording movement', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const csvEscape = (v) => {
+    const s = v == null ? '' : String(v);
+    if (s.includes('"') || s.includes(',') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+
+  const downloadStatement = async () => {
+    if (statementStart && statementEnd && statementStart > statementEnd) {
+      showToast('Start date must be on or before end date', 'error');
+      return;
+    }
+    setDownloadingStatement(true);
+    try {
+      const params = {
+        start_date: statementStart || undefined,
+        end_date: statementEnd || undefined,
+        limit: 5000,
+      };
+      if (filterBranch !== 'all') params.branch_id = filterBranch;
+
+      let rows = [];
+      if (statementAccountId !== 'all') {
+        const res = await getBankAccountLedger(statementAccountId, params);
+        rows = Array.isArray(res.data) ? res.data : [];
+      } else {
+        const res = await getBankingLedgerAll(params);
+        rows = Array.isArray(res.data) ? res.data : [];
+      }
+
+      if (!rows.length) {
+        showToast('No movements in this date range', 'info');
+        return;
+      }
+
+      const header = [
+        'Date',
+        'Account',
+        'Account type',
+        'Branch',
+        'Entry type',
+        'Direction',
+        'Amount',
+        'Counterparty',
+        'Reference',
+        'Description',
+      ];
+      const lines = [
+        header.map(csvEscape).join(','),
+        ...rows.map((row) =>
+          [
+            String(row.entry_date || '').slice(0, 10),
+            row.account_name || '',
+            row.account_type || '',
+            row.branch_name || 'Company-wide',
+            String(row.entry_type || '').replace(/_/g, ' '),
+            row.direction === 'in' ? 'In' : 'Out',
+            Number(row.amount || 0),
+            row.counterparty_name || '',
+            row.reference_number || '',
+            row.description || '',
+          ]
+            .map(csvEscape)
+            .join(',')
+        ),
+      ];
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const accountLabel =
+        statementAccountId === 'all'
+          ? 'all-accounts'
+          : String(
+              accounts.find((acc) => String(acc.id) === String(statementAccountId))?.name ||
+                `account-${statementAccountId}`
+            )
+              .replace(/[^\w\-]+/g, '_')
+              .slice(0, 40);
+      a.href = url;
+      a.download = `banking-statement-${accountLabel}-${statementStart || 'start'}-to-${statementEnd || 'end'}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Statement downloaded (${rows.length} row${rows.length === 1 ? '' : 's'})`, 'success');
+    } catch (err) {
+      showToast(err.response?.data?.error || err.message || 'Could not download statement', 'error');
+    } finally {
+      setDownloadingStatement(false);
     }
   };
 
@@ -546,46 +639,55 @@ const AdminBanking = () => {
         )}
       </SurfaceCard>
 
-      <SurfaceCard className="banking-list-card" title="Recent ledger">
-        {ledger.length === 0 ? (
-          <p className="empty-state">No ledger movements yet. Deposits, expenses from bank/M-Pesa, transfers, and withdrawals appear here.</p>
-        ) : (
-          <div className="banking-ledger-table-wrap">
-            <table className="banking-ledger-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Account</th>
-                  <th>Type</th>
-                  <th>Direction</th>
-                  <th>Amount</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ledger.map((row) => (
-                  <tr key={row.id}>
-                    <td>{String(row.entry_date).slice(0, 10)}</td>
-                    <td>
-                      {row.account_name}
-                      {row.branch_name ? ` · ${row.branch_name}` : ''}
-                    </td>
-                    <td>{String(row.entry_type || '').replace(/_/g, ' ')}</td>
-                    <td className={row.direction === 'in' ? 'dir-in' : 'dir-out'}>
-                      {row.direction === 'in' ? 'In' : 'Out'}
-                    </td>
-                    <td>{fmt(row.amount)}</td>
-                    <td>
-                      {row.counterparty_name ? `↔ ${row.counterparty_name}` : ''}
-                      {row.description ? ` ${row.description}` : ''}
-                      {row.reference_number ? ` · ${row.reference_number}` : ''}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <SurfaceCard className="banking-list-card" title="Download statement">
+        <p className="banking-statement-hint">
+          Export ledger movements as CSV for a date range. Uses the branch filter above when set.
+        </p>
+        <div className="banking-statement-form">
+          <label>
+            Account
+            <select
+              value={statementAccountId}
+              onChange={(e) => setStatementAccountId(e.target.value)}
+            >
+              <option value="all">All accounts (current filters)</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {acc.name}
+                  {acc.branch_name ? ` · ${acc.branch_name}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            From
+            <input
+              type="date"
+              value={statementStart}
+              max={statementEnd || undefined}
+              onChange={(e) => setStatementStart(e.target.value)}
+            />
+          </label>
+          <label>
+            To
+            <input
+              type="date"
+              value={statementEnd}
+              min={statementStart || undefined}
+              max={getBusinessTodayYmd()}
+              onChange={(e) => setStatementEnd(e.target.value)}
+            />
+          </label>
+          <div className="banking-statement-actions">
+            <Button
+              variant="primary"
+              onClick={downloadStatement}
+              disabled={downloadingStatement}
+            >
+              {downloadingStatement ? 'Preparing…' : 'Download CSV'}
+            </Button>
           </div>
-        )}
+        </div>
       </SurfaceCard>
     </div>
   );

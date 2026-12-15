@@ -88,37 +88,47 @@
   margin: 8px 0 0;
 }
 
-.banking-ledger-table-wrap {
-  overflow-x: auto;
-}
-
-.banking-ledger-table {
-  width: 100%;
-  border-collapse: collapse;
+.banking-statement-hint {
+  margin: 0 0 14px;
   font-size: 13px;
-}
-
-.banking-ledger-table th,
-.banking-ledger-table td {
-  text-align: left;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border-color);
-  vertical-align: top;
-}
-
-.banking-ledger-table th {
   color: var(--text-secondary);
-  font-weight: 600;
+  line-height: 1.45;
 }
 
-.banking-ledger-table .dir-in {
-  color: var(--success-color, #16a34a);
-  font-weight: 600;
+.banking-statement-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: flex-end;
 }
 
-.banking-ledger-table .dir-out {
-  color: var(--danger-color, #dc2626);
-  font-weight: 600;
+.banking-statement-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 140px;
+}
+
+.banking-statement-form label:first-child {
+  flex: 1 1 220px;
+}
+
+.banking-statement-form select,
+.banking-statement-form input[type='date'] {
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary, #fff);
+  color: var(--text-primary);
+}
+
+.banking-statement-actions {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 1px;
 }
 
 /* .banking-header: designKitPage.css */

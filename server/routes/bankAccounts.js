@@ -123,6 +123,7 @@ router.get('/ledger/all', authenticate, requireRole('admin'), async (req, res) =
   try {
     const rows = await listLedgerEntries({
       branchId: req.query.branch_id || null,
+      accountId: req.query.account_id || null,
       startDate: req.query.start_date || null,
       endDate: req.query.end_date || null,
       limit: req.query.limit || 150,

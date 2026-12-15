@@ -335,7 +335,8 @@ async function listLedgerEntries({ accountId, branchId = null, startDate = null,
     params.push(normalizeDate(endDate));
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  params.push(Math.min(Math.max(Number(limit) || 100, 1), 500));
+  // Statements may need a larger window than the old on-page ledger preview
+  params.push(Math.min(Math.max(Number(limit) || 100, 1), 5000));
   return db.all(
     `SELECT l.*,
             a.name AS account_name, a.account_type,
