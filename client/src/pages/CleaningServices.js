@@ -1043,7 +1043,6 @@ const CleaningServices = () => {
                 <label>Method</label>
                 <select value={payForm.payment_method} onChange={(e) => setPayForm((f) => ({ ...f, payment_method: e.target.value }))}>
                   <option value="cash">Cash</option>
-                  <option value="card">Card</option>
                   <option value="mobile_money">Mobile money</option>
                   <option value="bank">Bank</option>
                 </select>

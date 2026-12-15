@@ -2321,7 +2321,6 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                   >
                     <option value="cash">Cash</option>
                     <option value="mobile_money">Mobile Money</option>
-                    <option value="card">Card</option>
                     <option value="bank_transfer">Bank Transfer</option>
                   </select>
                 </div>
@@ -2434,7 +2433,6 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                         >
                           <option value="cash">Cash</option>
                           <option value="mobile_money">Mobile Money</option>
-                          <option value="card">Card</option>
                           <option value="bank_transfer">Bank Transfer</option>
                         </select>
                       </div>

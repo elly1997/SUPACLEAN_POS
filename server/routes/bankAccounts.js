@@ -277,7 +277,7 @@ router.post('/sync-collections', authenticate, requireRole('admin'), async (req,
     if (req.body?.branch_id != null && req.body.branch_id !== '' && req.body.branch_id !== 'all') {
       branchIds = [Number(req.body.branch_id)];
     } else {
-      const rows = await db.all(`SELECT id FROM branches WHERE COALESCE(is_active, TRUE) = TRUE ORDER BY id`, []);
+      const rows = await db.all(`SELECT id FROM branches ORDER BY id`, []);
       branchIds = (rows || []).map((r) => Number(r.id)).filter((n) => Number.isFinite(n));
     }
     const results = [];

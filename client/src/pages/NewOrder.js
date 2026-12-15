@@ -2201,15 +2201,15 @@ Phone: ${customer.phone}
                       <div className="form-group-modern">
                         <label>Payment Method</label>
                         <div className="payment-methods">
-                          {['cash', 'card', 'mobile_money', 'bank_transfer'].map(method => (
+                          {['cash', 'mobile_money', 'bank_transfer'].map(method => (
                             <button
                               key={method}
                               type="button"
                               className={`payment-method-btn ${orderData.payment_method === method ? 'active' : ''}`}
                               onClick={() => setOrderData({ ...orderData, payment_method: method })}
                             >
-                              <AppIcon icon={method === 'cash' ? Banknote : method === 'card' ? CreditCard : method === 'mobile_money' ? Smartphone : Landmark} size={16} />
-                              {method === 'cash' ? 'Cash' : method === 'card' ? 'Card' : method === 'mobile_money' ? 'Mobile Money' : 'Bank Transfer'}
+                              <AppIcon icon={method === 'cash' ? Banknote : method === 'mobile_money' ? Smartphone : Landmark} size={16} />
+                              {method === 'cash' ? 'Cash' : method === 'mobile_money' ? 'Mobile Money' : 'Bank Transfer'}
                             </button>
                           ))}
                         </div>

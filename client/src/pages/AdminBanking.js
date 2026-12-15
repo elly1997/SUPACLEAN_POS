@@ -16,6 +16,7 @@ import {
   getBranches,
 } from '../api/api';
 import { Button, EmptyState, PageHeader, StatusBadge, SurfaceCard } from '../components/ui';
+import { useBusinessDay } from '../contexts/BusinessDayContext';
 import { getBusinessTodayYmd } from '../utils/businessDate';
 import './AdminBanking.css';
 
@@ -44,7 +45,9 @@ const fmt = (n) => `TSh ${Number(n || 0).toLocaleString()}`;
 
 const AdminBanking = () => {
   const { isAdmin } = useAuth();
+  const { workingDate } = useBusinessDay();
   const { showToast, ToastContainer } = useToast();
+  const [aligning, setAligning] = useState(false);
   const [allAccounts, setAllAccounts] = useState([]);
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -67,15 +70,44 @@ const AdminBanking = () => {
   const backdropDismissReadyRef = useRef(false);
   const backdropGuardTimerRef = useRef(null);
 
+  const syncDate = workingDate || getBusinessTodayYmd();
+
+  const repairWalletCollections = useCallback(
+    async ({ quiet = false } = {}) => {
+      const res = await syncBankCollections({
+        date: syncDate,
+        ...(filterBranch !== 'all' ? { branch_id: Number(filterBranch) } : {}),
+      });
+      const results = Array.isArray(res.data?.results) ? res.data.results : [];
+      const topped = results.reduce(
+        (s, r) =>
+          s +
+          (Array.isArray(r.alignments)
+            ? r.alignments.reduce((a, x) => a + Number(x.topped_up || 0), 0)
+            : 0),
+        0
+      );
+      if (!quiet) {
+        if (topped > 0) {
+          showToast(
+            `Wallets aligned to ${syncDate} sales — topped up TSh ${topped.toLocaleString()}`,
+            'success'
+          );
+        } else {
+          showToast(`Wallets already match digital sales for ${syncDate}`, 'info');
+        }
+      }
+      return res.data;
+    },
+    [syncDate, filterBranch, showToast]
+  );
+
   const loadAccounts = useCallback(async () => {
     try {
       setLoading(true);
       // Repair gaps (e.g. M-Pesa sales 84k vs wallet 58k) before reading balances
       try {
-        await syncBankCollections({
-          date: getBusinessTodayYmd(),
-          ...(filterBranch !== 'all' ? { branch_id: filterBranch } : {}),
-        });
+        await repairWalletCollections({ quiet: true });
       } catch (syncErr) {
         console.warn('[banking] collection sync:', syncErr.response?.data?.error || syncErr.message);
       }
@@ -88,7 +120,7 @@ const AdminBanking = () => {
     } finally {
       setLoading(false);
     }
-  }, [showToast, filterBranch]);
+  }, [showToast, repairWalletCollections]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -421,9 +453,32 @@ const AdminBanking = () => {
         title="Banking"
         subtitle="Company banks and each branch’s M-Pesa wallet. Customer mobile money and cash deposits update these balances automatically."
         actions={(
-          <Button variant="primary" onClick={() => openAccountForm()}>
-            + Add account
-          </Button>
+          <div className="banking-header-actions">
+            <Button
+              variant="secondary"
+              disabled={aligning || loading}
+              onClick={async () => {
+                setAligning(true);
+                try {
+                  await repairWalletCollections({ quiet: false });
+                  const res = await getBankAccounts({});
+                  setAllAccounts(Array.isArray(res.data) ? res.data : []);
+                } catch (err) {
+                  showToast(
+                    err.response?.data?.error || err.message || 'Could not align wallets',
+                    'error'
+                  );
+                } finally {
+                  setAligning(false);
+                }
+              }}
+            >
+              {aligning ? 'Aligning…' : 'Align wallets to sales'}
+            </Button>
+            <Button variant="primary" onClick={() => openAccountForm()}>
+              + Add account
+            </Button>
+          </div>
         )}
       />
 
@@ -587,7 +642,7 @@ const AdminBanking = () => {
               <p className="banking-form-hint">
                 {form.account_type === 'mpesa'
                   ? 'Customer mobile money paid at this branch credits this wallet automatically (and again verified on reconcile).'
-                  : 'Cash deposits that select this bank credit it automatically. Card and bank-transfer sales also credit the company bank on payment/reconcile.'}
+                  : 'Cash deposits that select this bank credit it automatically. Bank-transfer sales also credit the company bank on payment/reconcile.'}
               </p>
               <div className="form-actions">
                 <Button type="submit" variant="primary" disabled={saving}>
@@ -626,7 +681,7 @@ const AdminBanking = () => {
                 )}
               >
                 <p className="banking-section-blurb">
-                  Shared company banks. Cash deposits credit the bank you pick; card and bank-transfer sales credit the company bank on payment/reconcile.
+                  Shared company banks. Cash deposits credit the bank you pick; bank-transfer sales credit the company bank on payment/reconcile.
                 </p>
                 {bankAccounts.length === 0 ? (
                   <EmptyState

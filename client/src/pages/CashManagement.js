@@ -1115,9 +1115,9 @@ const CashManagement = () => {
                 </td>
               </tr>
               <tr>
-                <td>Card & M-Pesa</td>
-                <td className="num">{(toNum(summary.card_sales) + toNum(summary.mobile_money_sales)).toLocaleString()}</td>
-                <td className="text-muted">Card: {parseFloat(summary.card_sales || 0).toLocaleString()} | M-Pesa: {parseFloat(summary.mobile_money_sales || 0).toLocaleString()}</td>
+                <td>M-Pesa</td>
+                <td className="num">{toNum(summary.mobile_money_sales).toLocaleString()}</td>
+                <td className="text-muted">Mobile money collected today (credits branch M-Pesa wallet)</td>
               </tr>
               <tr>
                 <td>Expenses (cash)</td>
@@ -1627,7 +1627,7 @@ const CashManagement = () => {
                   <th className="num">Open Var.</th>
                   <th className="num">Cash sales</th>
                   <th className="num">Book sales</th>
-                  <th className="num">Card & M-Pesa</th>
+                  <th className="num">M-Pesa</th>
                   <th className="num">Expenses (cash)</th>
                   <th className="num">Bank deposits</th>
                   <th className="num">Closing</th>
@@ -1651,7 +1651,7 @@ const CashManagement = () => {
                         </td>
                         <td className="num">{(parseFloat(row.cash_sales) || 0).toLocaleString()}</td>
                         <td className="num">{(parseFloat(row.book_sales) || 0).toLocaleString()}</td>
-                        <td className="num">{(parseFloat(row.card_sales || 0) + parseFloat(row.mobile_money_sales || 0)).toLocaleString()}</td>
+                        <td className="num">{parseFloat(row.mobile_money_sales || 0).toLocaleString()}</td>
                         <td className="num">{(parseFloat(row.expenses_from_cash) || 0).toLocaleString()}</td>
                         <td className="num">{(parseFloat(row.bank_deposits) || 0).toLocaleString()}</td>
                         <td className="num">{(parseFloat(row.closing_balance) || 0).toLocaleString()}</td>

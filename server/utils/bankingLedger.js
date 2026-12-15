@@ -433,15 +433,17 @@ async function alignAccountToExpected({
     [syncRef]
   );
 
+  // Count all inflows on this wallet for the day. Do not require branch_id match —
+  // older posts sometimes omitted branch_id and that blocked the 84k vs 58k top-up.
   const postedRow = await db.get(
     `SELECT COALESCE(SUM(amount), 0) AS total
      FROM banking_ledger
      WHERE account_id = ?
-       AND branch_id = ?
        AND entry_date = ?::date
        AND entry_type = ?
-       AND direction = 'in'`,
-    [Number(accountId), Number(branchId), date, ENTRY_TYPES.COLLECTION_IN]
+       AND direction = 'in'
+       AND (branch_id IS NULL OR branch_id = ?)`,
+    [Number(accountId), date, ENTRY_TYPES.COLLECTION_IN, Number(branchId)]
   );
   const postedRaw = num(postedRow?.total);
   const syncAmount = num(existingSync?.amount);
@@ -491,17 +493,13 @@ async function syncBranchDigitalCollectionsForDay({
   let posted = 0;
   let skipped = 0;
 
+  // Card not accepted — only M-Pesa (branch wallet) and bank transfer (company bank)
   const channelMethods = {
     mpesa: ['mobile_money', 'mpesa', 'm_pesa'],
-    card: ['card'],
     bank: ['bank', 'bank_transfer'],
   };
 
-  const {
-    calculateMobileMoneyReceived,
-    calculateCardReceived,
-    calculateBankReceived,
-  } = require('./cashValidation');
+  const { calculateMobileMoneyReceived, calculateBankReceived } = require('./cashValidation');
 
   for (const [channel, methods] of Object.entries(channelMethods)) {
     const wallet = await resolveDigitalCollectionAccount(bid, channel);
@@ -614,20 +612,16 @@ async function syncBranchDigitalCollectionsForDay({
   }
 
   try {
-    const companyBank = await resolveDigitalCollectionAccount(bid, 'card');
+    const companyBank = await resolveDigitalCollectionAccount(bid, 'bank');
     if (companyBank?.id) {
-      const [cardSales, bankSales] = await Promise.all([
-        calculateCardReceived(ymd, bid),
-        calculateBankReceived(ymd, bid),
-      ]);
-      const expectedCompany = num(cardSales) + num(bankSales);
+      const bankSales = await calculateBankReceived(ymd, bid);
       const alignment = await alignAccountToExpected({
         syncKey: 'company',
-        label: 'Card/bank transfer',
+        label: 'Bank transfer',
         branchId: bid,
         date: ymd,
         accountId: companyBank.id,
-        expected: expectedCompany,
+        expected: bankSales,
         createdBy,
       });
       alignments.push({ channel: 'company', account_id: companyBank.id, ...alignment });
