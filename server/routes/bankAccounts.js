@@ -10,6 +10,7 @@ const {
   transferBetweenAccounts,
   withdrawToCash,
   postLedgerEntry,
+  syncBranchDigitalCollectionsForDay,
   ENTRY_TYPES,
 } = require('../utils/bankingLedger');
 // postLedgerEntry + ENTRY_TYPES used by /credit
@@ -256,6 +257,39 @@ router.delete('/:id', authenticate, requireRole('admin'), async (req, res) => {
       return res.status(404).json({ error: 'Account not found' });
     }
     res.json({ message: 'Account deleted' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * Align wallet balances to Cash Management digital sales for a day.
+ * Body: { date?: YYYY-MM-DD, branch_id?: number } — omit branch_id to sync every branch.
+ */
+router.post('/sync-collections', authenticate, requireRole('admin'), async (req, res) => {
+  try {
+    const ymd =
+      req.body?.date && String(req.body.date).trim()
+        ? String(req.body.date).trim().slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+    const createdBy = req.user?.fullName || req.user?.username || 'admin';
+    let branchIds = [];
+    if (req.body?.branch_id != null && req.body.branch_id !== '' && req.body.branch_id !== 'all') {
+      branchIds = [Number(req.body.branch_id)];
+    } else {
+      const rows = await db.all(`SELECT id FROM branches WHERE COALESCE(is_active, TRUE) = TRUE ORDER BY id`, []);
+      branchIds = (rows || []).map((r) => Number(r.id)).filter((n) => Number.isFinite(n));
+    }
+    const results = [];
+    for (const bid of branchIds) {
+      const out = await syncBranchDigitalCollectionsForDay({
+        branchId: bid,
+        date: ymd,
+        createdBy,
+      });
+      results.push(out);
+    }
+    res.json({ date: ymd, branches: results.length, results });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

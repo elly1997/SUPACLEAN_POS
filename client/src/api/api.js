@@ -981,6 +981,8 @@ export const getBankAccounts = (params) => api.get('/bank-accounts', { params })
 export const getActiveBankAccounts = (params) => api.get('/bank-accounts/active', { params });
 /** Branch staff: read-only M-Pesa + bank balances for their branch. Admin may pass branch_id. */
 export const getMyBankBalances = (params) => api.get('/bank-accounts/my-balances', { params });
+/** Admin: align M-Pesa/card/bank wallets to Cash Management digital sales for a day */
+export const syncBankCollections = (data) => api.post('/bank-accounts/sync-collections', data);
 export const createBankAccount = (data) => api.post('/bank-accounts', data);
 export const updateBankAccount = (id, data) => api.put(`/bank-accounts/${id}`, data);
 export const deleteBankAccount = (id) => api.delete(`/bank-accounts/${id}`);

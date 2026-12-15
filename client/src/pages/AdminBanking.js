@@ -12,6 +12,7 @@ import {
   transferBankAccount,
   withdrawBankAccount,
   creditBankAccount,
+  syncBankCollections,
   getBranches,
 } from '../api/api';
 import { Button, EmptyState, PageHeader, StatusBadge, SurfaceCard } from '../components/ui';
@@ -69,6 +70,15 @@ const AdminBanking = () => {
   const loadAccounts = useCallback(async () => {
     try {
       setLoading(true);
+      // Repair gaps (e.g. M-Pesa sales 84k vs wallet 58k) before reading balances
+      try {
+        await syncBankCollections({
+          date: getBusinessTodayYmd(),
+          ...(filterBranch !== 'all' ? { branch_id: filterBranch } : {}),
+        });
+      } catch (syncErr) {
+        console.warn('[banking] collection sync:', syncErr.response?.data?.error || syncErr.message);
+      }
       // One request; branch filter is applied client-side (avoids double fetch + layout thrash)
       const res = await getBankAccounts({});
       setAllAccounts(Array.isArray(res.data) ? res.data : []);
@@ -78,7 +88,7 @@ const AdminBanking = () => {
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [showToast, filterBranch]);
 
   useEffect(() => {
     if (!isAdmin) {
