@@ -66,44 +66,72 @@ async function listAccountsWithBalances({ branchId = null, accountType = null, a
   const clauses = [];
   const params = [];
   if (branchId != null && branchId !== '' && branchId !== 'all') {
-    clauses.push('(branch_id = ? OR branch_id IS NULL)');
+    clauses.push('(a.branch_id = ? OR a.branch_id IS NULL)');
     params.push(Number(branchId));
   }
   if (accountType) {
-    clauses.push('account_type = ?');
+    clauses.push('a.account_type = ?');
     params.push(String(accountType));
   }
   if (activeOnly) {
-    clauses.push('COALESCE(is_active, TRUE) = TRUE');
+    clauses.push('COALESCE(a.is_active, TRUE) = TRUE');
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  // Single query: opening + ledger in/out (avoids N+1 that made Banking load shake/stall)
   const accounts = await db.all(
-    `SELECT a.*, b.name AS branch_name, b.code AS branch_code
+    `SELECT a.*,
+            b.name AS branch_name,
+            b.code AS branch_code,
+            COALESCE(agg.inflow, 0) AS inflow,
+            COALESCE(agg.outflow, 0) AS outflow,
+            (COALESCE(a.opening_balance, 0) + COALESCE(agg.inflow, 0) - COALESCE(agg.outflow, 0)) AS balance
      FROM bank_accounts a
      LEFT JOIN branches b ON b.id = a.branch_id
+     LEFT JOIN (
+       SELECT account_id,
+              SUM(CASE WHEN direction = 'in' THEN amount ELSE 0 END) AS inflow,
+              SUM(CASE WHEN direction = 'out' THEN amount ELSE 0 END) AS outflow
+       FROM banking_ledger
+       GROUP BY account_id
+     ) agg ON agg.account_id = a.id
      ${where}
      ORDER BY a.account_type, COALESCE(b.name, ''), a.name`,
     params
   );
-  const out = [];
-  for (const acc of accounts || []) {
-    const bal = await getAccountBalance(acc.id);
-    out.push({
-      ...acc,
-      balance: bal?.balance ?? num(acc.opening_balance),
-      inflow: bal?.inflow ?? 0,
-      outflow: bal?.outflow ?? 0,
-    });
-  }
-  return out;
+  return (accounts || []).map((acc) => ({
+    ...acc,
+    balance: num(acc.balance),
+    inflow: num(acc.inflow),
+    outflow: num(acc.outflow),
+  }));
 }
 
-function isMobileMoneyMethod(method) {
-  const m = String(method || '')
+function normalizePaymentMethod(method) {
+  return String(method || '')
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '_');
+}
+
+function isMobileMoneyMethod(method) {
+  const m = normalizePaymentMethod(method);
   return m === 'mobile_money' || m === 'mpesa' || m === 'm-pesa' || m === 'm_pesa';
+}
+
+function isCardMethod(method) {
+  return normalizePaymentMethod(method) === 'card';
+}
+
+function isBankTransferMethod(method) {
+  const m = normalizePaymentMethod(method);
+  return m === 'bank' || m === 'bank_transfer';
+}
+
+function digitalChannelForMethod(method) {
+  if (isMobileMoneyMethod(method)) return 'mpesa';
+  if (isCardMethod(method)) return 'card';
+  if (isBankTransferMethod(method)) return 'bank';
+  return null;
 }
 
 async function getBranchMpesaAccount(branchId) {
@@ -117,6 +145,44 @@ async function getBranchMpesaAccount(branchId) {
      LIMIT 1`,
     [Number(branchId)]
   );
+}
+
+async function getCompanyBankAccount() {
+  return db.get(
+    `SELECT * FROM bank_accounts
+     WHERE account_type = 'bank'
+       AND branch_id IS NULL
+       AND COALESCE(is_active, TRUE) = TRUE
+     ORDER BY id ASC
+     LIMIT 1`,
+    []
+  );
+}
+
+/**
+ * Resolve the wallet that should receive a digital collection for this branch.
+ * - mpesa → branch-assigned M-Pesa wallet
+ * - card / bank transfer → company bank account
+ */
+async function resolveDigitalCollectionAccount(branchId, channel) {
+  const ch = String(channel || '').toLowerCase();
+  if (ch === 'mpesa') {
+    return getBranchMpesaAccount(branchId);
+  }
+  if (ch === 'card' || ch === 'bank') {
+    const companyBank = await getCompanyBankAccount();
+    if (companyBank) return companyBank;
+    // Last resort: any active bank (should still prefer company-wide)
+    return db.get(
+      `SELECT * FROM bank_accounts
+       WHERE account_type = 'bank'
+         AND COALESCE(is_active, TRUE) = TRUE
+       ORDER BY CASE WHEN branch_id IS NULL THEN 0 ELSE 1 END, id ASC
+       LIMIT 1`,
+      []
+    );
+  }
+  return null;
 }
 
 async function postLedgerEntry({
@@ -241,11 +307,12 @@ async function removeDepositLedgerPosts(depositId) {
 }
 
 /**
- * Credit the branch-assigned M-Pesa wallet when a customer pays via mobile money.
+ * Credit the channel wallet for a digital collection.
  * Idempotent per transaction_id, or per order_id when no payment transaction row exists
  * (e.g. paid_full at order create, which does not insert payment_received).
  */
-async function postMobileMoneyCollection({
+async function postDigitalCollection({
+  channel,
   transactionId = null,
   orderId = null,
   branchId,
@@ -255,7 +322,8 @@ async function postMobileMoneyCollection({
   createdBy = null,
 }) {
   const amt = num(amount);
-  if (!(amt > 0) || branchId == null || branchId === '') return null;
+  const ch = String(channel || '').toLowerCase();
+  if (!(amt > 0) || branchId == null || branchId === '' || !ch) return null;
 
   if (transactionId != null) {
     const existing = await db.get(
@@ -266,22 +334,26 @@ async function postMobileMoneyCollection({
     );
     if (existing?.id) return existing;
   } else if (orderId != null) {
+    // Any collection for this order (txn-linked or order-only) means already posted
     const existing = await db.get(
       `SELECT id FROM banking_ledger
-       WHERE order_id = ? AND entry_type = ? AND transaction_id IS NULL
+       WHERE order_id = ? AND entry_type = ?
        LIMIT 1`,
       [Number(orderId), ENTRY_TYPES.COLLECTION_IN]
     );
     if (existing?.id) return existing;
   }
 
-  const wallet = await getBranchMpesaAccount(branchId);
+  const wallet = await resolveDigitalCollectionAccount(branchId, ch);
   if (!wallet?.id) {
     console.warn(
-      `[banking] No M-Pesa wallet for branch ${branchId}; mobile money TSh ${amt} not posted to ledger`
+      `[banking] No ${ch} account for branch ${branchId}; TSh ${amt} not posted to ledger`
     );
     return null;
   }
+
+  const label =
+    ch === 'mpesa' ? 'Mobile money' : ch === 'card' ? 'Card (company bank)' : 'Bank transfer';
 
   return postLedgerEntry({
     accountId: wallet.id,
@@ -293,14 +365,16 @@ async function postMobileMoneyCollection({
     transactionId,
     orderId,
     referenceNumber: receiptNumber ? `Receipt ${receiptNumber}` : null,
-    description: receiptNumber
-      ? `Mobile money collection · ${receiptNumber}`
-      : 'Mobile money collection',
+    description: receiptNumber ? `${label} collection · ${receiptNumber}` : `${label} collection`,
     createdBy,
   });
 }
 
-/** Soft wrapper: only posts when payment method is mobile money / M-Pesa. */
+async function postMobileMoneyCollection(opts) {
+  return postDigitalCollection({ ...opts, channel: 'mpesa' });
+}
+
+/** Soft wrapper: posts digital channels (M-Pesa, card, bank transfer) to the right wallet. */
 async function maybePostMobileMoneyFromPayment({
   paymentMethod,
   transactionId = null,
@@ -311,9 +385,11 @@ async function maybePostMobileMoneyFromPayment({
   receiptNumber = null,
   createdBy = null,
 }) {
-  if (!isMobileMoneyMethod(paymentMethod)) return null;
+  const channel = digitalChannelForMethod(paymentMethod);
+  if (!channel) return null;
   try {
-    return await postMobileMoneyCollection({
+    return await postDigitalCollection({
+      channel,
       transactionId,
       orderId,
       branchId,
@@ -323,9 +399,168 @@ async function maybePostMobileMoneyFromPayment({
       createdBy,
     });
   } catch (err) {
-    console.error('[banking] mobile money ledger post failed:', err.message);
+    console.error('[banking] digital collection ledger post failed:', err.message);
     return null;
   }
+}
+
+function normalizedMethodSql(columnSql) {
+  return `LOWER(REPLACE(REPLACE(COALESCE(${columnSql}, ''), ' ', '_'), '-', '_'))`;
+}
+
+function methodNormList(methods) {
+  return [...new Set(methods.map((m) => normalizePaymentMethod(m).replace(/-/g, '_')))];
+}
+
+/**
+ * On reconcile: ensure every digital payment that day is on the matching wallet balance.
+ * Idempotent — skips rows already posted. Also backfills cash→bank deposits missing ledger rows.
+ */
+async function syncBranchDigitalCollectionsForDay({
+  branchId,
+  date,
+  createdBy = 'Reconcile',
+} = {}) {
+  const ymd = normalizeDate(date);
+  const bid = branchId != null ? Number(branchId) : null;
+  if (!ymd || bid == null || !Number.isFinite(bid)) {
+    return { posted: 0, skipped: 0, warnings: ['Missing branch or date'] };
+  }
+
+  const { sqlActiveOrdersOnly, sqlActiveTransactionsOnly } = require('./orderVoidFilter');
+  const warnings = [];
+  let posted = 0;
+  let skipped = 0;
+
+  const channelMethods = {
+    mpesa: ['mobile_money', 'mpesa', 'm_pesa'],
+    card: ['card'],
+    bank: ['bank', 'bank_transfer'],
+  };
+
+  for (const [channel, methods] of Object.entries(channelMethods)) {
+    const wallet = await resolveDigitalCollectionAccount(bid, channel);
+    if (!wallet?.id) {
+      warnings.push(
+        channel === 'mpesa'
+          ? 'No M-Pesa wallet assigned to this branch — mobile money not posted.'
+          : 'No company bank account — card/bank-transfer sales not posted.'
+      );
+      continue;
+    }
+
+    const norms = methodNormList(methods);
+    const ph = norms.map(() => '?').join(', ');
+    const methodExpr = normalizedMethodSql('o.payment_method');
+
+    const paidFullOrders = await db.all(
+      `SELECT o.id, o.receipt_number, o.paid_amount, o.payment_method,
+              left(o.order_date::text, 10) AS entry_date
+       FROM orders o
+       WHERE o.branch_id = ?
+         AND DATE(o.order_date) = ?::date
+         AND o.payment_status = 'paid_full'
+         AND o.paid_amount > 0
+         AND ${methodExpr} IN (${ph})
+         ${sqlActiveOrdersOnly('o')}
+         AND NOT EXISTS (
+           SELECT 1 FROM banking_ledger l
+           WHERE l.entry_type = ?
+             AND (
+               l.order_id = o.id
+               OR l.transaction_id IN (
+                 SELECT t.id FROM transactions t
+                 WHERE t.order_id = o.id
+                   AND t.transaction_type = 'payment_received'
+                   AND COALESCE(t.is_voided, FALSE) = FALSE
+               )
+             )
+         )`,
+      [bid, ymd, ...norms, ENTRY_TYPES.COLLECTION_IN]
+    );
+
+    for (const o of paidFullOrders || []) {
+      const row = await postDigitalCollection({
+        channel,
+        orderId: o.id,
+        branchId: bid,
+        date: o.entry_date || ymd,
+        amount: o.paid_amount,
+        receiptNumber: o.receipt_number,
+        createdBy,
+      });
+      if (row?.id) posted += 1;
+      else skipped += 1;
+    }
+
+    const txMethodExpr = normalizedMethodSql('t.payment_method');
+    const txRows = await db.all(
+      `SELECT t.id, t.amount, t.payment_method, t.order_id,
+              o.receipt_number,
+              left(COALESCE(t.transaction_date, t.created_at)::text, 10) AS entry_date
+       FROM transactions t
+       LEFT JOIN orders o ON o.id = t.order_id
+       WHERE t.transaction_type = 'payment_received'
+         AND DATE(COALESCE(t.transaction_date, t.created_at)) = ?::date
+         AND COALESCE(t.branch_id, o.branch_id) = ?
+         AND ${txMethodExpr} IN (${ph})
+         ${sqlActiveTransactionsOnly('t')}
+         AND NOT EXISTS (
+           SELECT 1 FROM banking_ledger l
+           WHERE l.transaction_id = t.id AND l.entry_type = ?
+         )`,
+      [ymd, bid, ...norms, ENTRY_TYPES.COLLECTION_IN]
+    );
+
+    for (const t of txRows || []) {
+      const row = await postDigitalCollection({
+        channel,
+        transactionId: t.id,
+        orderId: t.order_id,
+        branchId: bid,
+        date: t.entry_date || ymd,
+        amount: t.amount,
+        receiptNumber: t.receipt_number,
+        createdBy,
+      });
+      if (row?.id) posted += 1;
+      else skipped += 1;
+    }
+  }
+
+  // Repair deposits that selected an account but never hit the ledger
+  const orphanDeposits = await db.all(
+    `SELECT d.id, d.amount, d.bank_account_id, d.reference_number, d.notes,
+            left(d.date::text, 10) AS entry_date
+     FROM bank_deposits d
+     WHERE d.branch_id = ?
+       AND DATE(d.date) = ?::date
+       AND d.bank_account_id IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM banking_ledger l
+         WHERE l.bank_deposit_id = d.id AND l.entry_type = ?
+       )`,
+    [bid, ymd, ENTRY_TYPES.DEPOSIT_IN]
+  );
+  for (const d of orphanDeposits || []) {
+    try {
+      const row = await postBankDepositIn({
+        depositId: d.id,
+        accountId: d.bank_account_id,
+        branchId: bid,
+        date: d.entry_date || ymd,
+        amount: d.amount,
+        referenceNumber: d.reference_number,
+        description: d.notes || 'Cash deposit · reconcile backfill',
+        createdBy,
+      });
+      if (row?.id) posted += 1;
+    } catch (err) {
+      warnings.push(`Deposit #${d.id} ledger backfill failed: ${err.message}`);
+    }
+  }
+
+  return { posted, skipped, warnings, date: ymd, branch_id: bid };
 }
 
 async function removeTransactionLedgerPosts(transactionId) {
@@ -503,14 +738,20 @@ module.exports = {
   getAccountBalance,
   listAccountsWithBalances,
   getBranchMpesaAccount,
+  resolveDigitalCollectionAccount,
   isMobileMoneyMethod,
+  isCardMethod,
+  isBankTransferMethod,
+  digitalChannelForMethod,
   postLedgerEntry,
   postExpensePayment,
   removeExpenseLedgerPosts,
   postBankDepositIn,
   removeDepositLedgerPosts,
+  postDigitalCollection,
   postMobileMoneyCollection,
   maybePostMobileMoneyFromPayment,
+  syncBranchDigitalCollectionsForDay,
   removeTransactionLedgerPosts,
   removeOrderCollectionLedgerPosts,
   removeOrderIdsCollectionLedgerPosts,

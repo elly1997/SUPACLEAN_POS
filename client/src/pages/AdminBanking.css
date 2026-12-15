@@ -107,6 +107,40 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
+.banking-accounts-workspace {
+  min-height: 280px;
+}
+
+.banking-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 280px;
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.banking-loading-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent-color, #14b8a6);
+  animation: banking-pulse 1s ease-in-out infinite;
+}
+
+@keyframes banking-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .banking-split {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -300,7 +334,7 @@
 .banking-modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 1200;
   background: rgba(0, 0, 0, 0.55);
   display: flex;
   align-items: flex-start;

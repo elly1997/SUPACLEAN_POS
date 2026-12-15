@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../hooks/useToast';
 import {
@@ -13,7 +14,6 @@ import {
   creditBankAccount,
   getBranches,
 } from '../api/api';
-import Loader from '../components/Loader';
 import { Button, EmptyState, PageHeader, StatusBadge, SurfaceCard } from '../components/ui';
 import { getBusinessTodayYmd } from '../utils/businessDate';
 import './AdminBanking.css';
@@ -44,7 +44,6 @@ const fmt = (n) => `TSh ${Number(n || 0).toLocaleString()}`;
 const AdminBanking = () => {
   const { isAdmin } = useAuth();
   const { showToast, ToastContainer } = useToast();
-  const [accounts, setAccounts] = useState([]);
   const [allAccounts, setAllAccounts] = useState([]);
   const [branches, setBranches] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -63,26 +62,23 @@ const AdminBanking = () => {
   });
   const [statementEnd, setStatementEnd] = useState(() => getBusinessTodayYmd());
   const [downloadingStatement, setDownloadingStatement] = useState(false);
+  /** Ignore backdrop dismiss until the open gesture finishes (prevents instant collapse). */
+  const backdropDismissReadyRef = useRef(false);
+  const backdropGuardTimerRef = useRef(null);
 
   const loadAccounts = useCallback(async () => {
     try {
       setLoading(true);
-      const filterParams = {};
-      if (filterBranch !== 'all') filterParams.branch_id = filterBranch;
-      const [filteredRes, allRes] = await Promise.all([
-        getBankAccounts(filterParams),
-        getBankAccounts({}),
-      ]);
-      setAccounts(filteredRes.data || []);
-      setAllAccounts(allRes.data || []);
+      // One request; branch filter is applied client-side (avoids double fetch + layout thrash)
+      const res = await getBankAccounts({});
+      setAllAccounts(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       showToast('Error loading banking data: ' + (err.response?.data?.error || err.message), 'error');
-      setAccounts([]);
       setAllAccounts([]);
     } finally {
       setLoading(false);
     }
-  }, [filterBranch, showToast]);
+  }, [showToast]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -98,6 +94,17 @@ const AdminBanking = () => {
     if (!isAdmin) return;
     loadAccounts();
   }, [isAdmin, loadAccounts]);
+
+  const accounts = useMemo(() => {
+    if (filterBranch === 'all') return allAccounts;
+    return allAccounts.filter(
+      (a) => a.branch_id == null || String(a.branch_id) === String(filterBranch)
+    );
+  }, [allAccounts, filterBranch]);
+
+  const accountTypeLabel = (type) => (type === 'mpesa' ? 'M-Pesa' : 'Bank');
+
+  const accountTypeTone = (type) => (type === 'mpesa' ? 'info' : 'success');
 
   const { bankAccounts, mpesaAccounts, totals } = useMemo(() => {
     const bank = accounts.filter((a) => a.account_type !== 'mpesa');
@@ -115,13 +122,51 @@ const AdminBanking = () => {
     };
   }, [accounts]);
 
-  const moveAccountOptions = allAccounts.length ? allAccounts : accounts;
+  const moveAccountOptions = allAccounts;
 
-  const closeAccountForm = () => {
+  const closeAccountForm = useCallback(() => {
+    if (backdropGuardTimerRef.current) {
+      clearTimeout(backdropGuardTimerRef.current);
+      backdropGuardTimerRef.current = null;
+    }
+    backdropDismissReadyRef.current = false;
     setShowForm(false);
     setEditingAccount(null);
     setForm(emptyAccountForm);
-  };
+  }, []);
+
+  const openAccountForm = useCallback((account = null, defaults = null) => {
+    if (account) {
+      setEditingAccount(account);
+      setForm({
+        name: account.name || '',
+        account_number: account.account_number || '',
+        account_type: account.account_type === 'mpesa' ? 'mpesa' : 'bank',
+        branch_id: account.branch_id != null ? String(account.branch_id) : '',
+        opening_balance: String(account.opening_balance ?? 0),
+        notes: account.notes || '',
+        is_active: account.is_active !== false && account.is_active !== 0,
+      });
+    } else {
+      setEditingAccount(null);
+      setForm(defaults ? { ...emptyAccountForm, ...defaults } : emptyAccountForm);
+    }
+    setWorkspace('accounts');
+    setShowForm(true);
+    // Opening click/tap must not also dismiss the backdrop
+    backdropDismissReadyRef.current = false;
+    if (backdropGuardTimerRef.current) clearTimeout(backdropGuardTimerRef.current);
+    backdropGuardTimerRef.current = setTimeout(() => {
+      backdropDismissReadyRef.current = true;
+      backdropGuardTimerRef.current = null;
+    }, 400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (backdropGuardTimerRef.current) clearTimeout(backdropGuardTimerRef.current);
+    };
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -161,18 +206,7 @@ const AdminBanking = () => {
   };
 
   const handleEdit = (account) => {
-    setEditingAccount(account);
-    setForm({
-      name: account.name || '',
-      account_number: account.account_number || '',
-      account_type: account.account_type === 'mpesa' ? 'mpesa' : 'bank',
-      branch_id: account.branch_id != null ? String(account.branch_id) : '',
-      opening_balance: String(account.opening_balance ?? 0),
-      notes: account.notes || '',
-      is_active: account.is_active !== false && account.is_active !== 0,
-    });
-    setShowForm(true);
-    setWorkspace('accounts');
+    openAccountForm(account);
   };
 
   const handleDelete = async (account) => {
@@ -334,8 +368,8 @@ const AdminBanking = () => {
     >
       <div className="banking-account-main">
         <div className="banking-account-title">
-          <StatusBadge tone={acc.account_type === 'mpesa' ? 'info' : 'success'}>
-            {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'}
+          <StatusBadge tone={accountTypeTone(acc.account_type)}>
+            {accountTypeLabel(acc.account_type)}
           </StatusBadge>
           <strong>{acc.name}</strong>
         </div>
@@ -377,15 +411,7 @@ const AdminBanking = () => {
         title="Banking"
         subtitle="Company banks and each branch’s M-Pesa wallet. Customer mobile money and cash deposits update these balances automatically."
         actions={(
-          <Button
-            variant="primary"
-            onClick={() => {
-              setEditingAccount(null);
-              setForm(emptyAccountForm);
-              setShowForm(true);
-              setWorkspace('accounts');
-            }}
-          >
+          <Button variant="primary" onClick={() => openAccountForm()}>
             + Add account
           </Button>
         )}
@@ -444,15 +470,25 @@ const AdminBanking = () => {
         </nav>
       </div>
 
-      {showForm && (
-        <div className="banking-modal-backdrop" role="presentation" onClick={closeAccountForm}>
+      {showForm &&
+        createPortal(
           <div
-            className="banking-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="banking-account-form-title"
-            onClick={(e) => e.stopPropagation()}
+            className="banking-modal-backdrop"
+            role="presentation"
+            onPointerDown={(e) => {
+              // Only the dimmed overlay — never the dialog — and only after open gesture ends
+              if (e.target !== e.currentTarget) return;
+              if (!backdropDismissReadyRef.current) return;
+              closeAccountForm();
+            }}
           >
+            <div
+              className="banking-modal"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="banking-account-form-title"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
             <div className="banking-modal-header">
               <h2 id="banking-account-form-title">
                 {editingAccount ? 'Edit account' : 'New account'}
@@ -540,26 +576,30 @@ const AdminBanking = () => {
               )}
               <p className="banking-form-hint">
                 {form.account_type === 'mpesa'
-                  ? 'Customer mobile money paid at this branch credits this wallet automatically.'
-                  : 'Cash bank deposits that select this account credit it automatically.'}
+                  ? 'Customer mobile money paid at this branch credits this wallet automatically (and again verified on reconcile).'
+                  : 'Cash deposits that select this bank credit it automatically. Card and bank-transfer sales also credit the company bank on payment/reconcile.'}
               </p>
               <div className="form-actions">
                 <Button type="submit" variant="primary" disabled={saving}>
                   {saving ? 'Saving…' : editingAccount ? 'Update' : 'Add account'}
                 </Button>
-                <Button variant="secondary" onClick={closeAccountForm}>
+                <Button type="button" variant="secondary" onClick={closeAccountForm}>
                   Cancel
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {workspace === 'accounts' && (
-        <div className="banking-accounts-workspace">
+        <div className={`banking-accounts-workspace${loading ? ' is-loading' : ''}`}>
           {loading ? (
-            <Loader message="Loading accounts…" fullPage={false} />
+            <div className="banking-loading" role="status" aria-live="polite">
+              <span className="banking-loading-dot" aria-hidden="true" />
+              <span>Loading accounts…</span>
+            </div>
           ) : (
             <div className="banking-split">
               <SurfaceCard
@@ -569,18 +609,14 @@ const AdminBanking = () => {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => {
-                      setEditingAccount(null);
-                      setForm({ ...emptyAccountForm, account_type: 'bank' });
-                      setShowForm(true);
-                    }}
+                    onClick={() => openAccountForm(null, { account_type: 'bank' })}
                   >
                     + Bank
                   </Button>
                 )}
               >
                 <p className="banking-section-blurb">
-                  Shared company accounts. Branch cash deposits credit the bank you select on the deposit.
+                  Shared company banks. Cash deposits credit the bank you pick; card and bank-transfer sales credit the company bank on payment/reconcile.
                 </p>
                 {bankAccounts.length === 0 ? (
                   <EmptyState
@@ -599,15 +635,12 @@ const AdminBanking = () => {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => {
-                      setEditingAccount(null);
-                      setForm({
-                        ...emptyAccountForm,
+                    onClick={() =>
+                      openAccountForm(null, {
                         account_type: 'mpesa',
                         branch_id: filterBranch !== 'all' ? String(filterBranch) : '',
-                      });
-                      setShowForm(true);
-                    }}
+                      })
+                    }
                   >
                     + M-Pesa
                   </Button>
@@ -661,7 +694,7 @@ const AdminBanking = () => {
                       <option value="">Select…</option>
                       {moveAccountOptions.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
+                          {accountTypeLabel(a.account_type)} · {a.name}
                           {a.branch_name ? ` (${a.branch_name})` : ''} · {fmt(a.balance)}
                         </option>
                       ))}
@@ -677,7 +710,7 @@ const AdminBanking = () => {
                       <option value="">Select…</option>
                       {moveAccountOptions.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
+                          {accountTypeLabel(a.account_type)} · {a.name}
                           {a.branch_name ? ` (${a.branch_name})` : ''}
                         </option>
                       ))}
@@ -695,7 +728,7 @@ const AdminBanking = () => {
                     <option value="">Select…</option>
                     {moveAccountOptions.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {a.name}
+                        {accountTypeLabel(a.account_type)} · {a.name}
                         {a.branch_name ? ` (${a.branch_name})` : ''} · {fmt(a.balance)}
                       </option>
                     ))}
@@ -776,7 +809,7 @@ const AdminBanking = () => {
                   )
                   .map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.account_type === 'mpesa' ? 'M-Pesa' : 'Bank'} · {acc.name}
+                      {accountTypeLabel(acc.account_type)} · {acc.name}
                       {acc.branch_name ? ` · ${acc.branch_name}` : ''}
                     </option>
                   ))}

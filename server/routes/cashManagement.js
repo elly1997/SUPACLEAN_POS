@@ -979,6 +979,23 @@ router.post('/reconcile/:date', requireBranchAccess(), requirePermission('canRec
     const branchRow = await db.get('SELECT name FROM branches WHERE id = ?', [branchId]);
     const branchName = branchRow?.name || `Branch ${branchId}`;
 
+    // Lock day → sync digital collections (M-Pesa / card / bank transfer) + any missed deposits onto wallets
+    let bankingSync = null;
+    try {
+      const { syncBranchDigitalCollectionsForDay } = require('../utils/bankingLedger');
+      bankingSync = await syncBranchDigitalCollectionsForDay({
+        branchId,
+        date: ymd,
+        createdBy: reconciled_by || req.user?.fullName || req.user?.username || 'Reconcile',
+      });
+      if (bankingSync?.warnings?.length) {
+        console.warn('[reconcile] banking sync warnings:', bankingSync.warnings.join(' | '));
+      }
+    } catch (syncErr) {
+      console.error('[reconcile] banking wallet sync failed:', syncErr.message);
+      bankingSync = { posted: 0, skipped: 0, warnings: [syncErr.message] };
+    }
+
     try {
       await notifyReconciledDay({
         branchId,
@@ -1008,6 +1025,7 @@ router.post('/reconcile/:date', requireBranchAccess(), requirePermission('canRec
       report_text: delivery.report_text || undefined,
       director_phone_wa: delivery.director_phone_wa || undefined,
       report_error: delivery.error || undefined,
+      banking_sync: bankingSync || undefined,
     });
   } catch (err) {
     console.error('Error reconciling daily cash:', err);

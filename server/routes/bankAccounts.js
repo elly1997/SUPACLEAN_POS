@@ -17,6 +17,7 @@ const {
 function normalizeAccountType(value) {
   const t = String(value || 'bank').trim().toLowerCase();
   if (t === 'mpesa' || t === 'mobile_money' || t === 'mobile') return 'mpesa';
+  // Card settlements use company bank accounts — do not create a separate card wallet type
   return 'bank';
 }
 
