@@ -6,6 +6,7 @@
 
 const db = require('../database/query');
 const { maybePostMobileMoneyFromPayment } = require('./bankingLedger');
+const { toSqlDateString, getBusinessTodayYmd } = require('./businessDate');
 
 /**
  * Record payment transaction in transactions table
@@ -47,10 +48,7 @@ async function creditBranchWalletAfterPayment({
 }) {
   const branchId = order?.branch_id;
   if (branchId == null) return;
-  const date =
-    paymentTimestampIso && String(paymentTimestampIso).slice(0, 10)
-      ? String(paymentTimestampIso).slice(0, 10)
-      : new Date().toISOString().slice(0, 10);
+  const date = toSqlDateString(paymentTimestampIso) || getBusinessTodayYmd();
   await maybePostMobileMoneyFromPayment({
     paymentMethod,
     transactionId,

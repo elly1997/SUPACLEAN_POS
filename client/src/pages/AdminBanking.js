@@ -73,9 +73,10 @@ const AdminBanking = () => {
   const syncDate = workingDate || getBusinessTodayYmd();
 
   const repairWalletCollections = useCallback(
-    async ({ quiet = false } = {}) => {
+    async ({ quiet = false, daysBack = 7 } = {}) => {
       const res = await syncBankCollections({
         date: syncDate,
+        days_back: daysBack,
         ...(filterBranch !== 'all' ? { branch_id: Number(filterBranch) } : {}),
       });
       const results = Array.isArray(res.data?.results) ? res.data.results : [];
@@ -87,14 +88,21 @@ const AdminBanking = () => {
             : 0),
         0
       );
+      const warnCount = results.reduce(
+        (s, r) => s + (Array.isArray(r.warnings) ? r.warnings.length : 0),
+        0
+      );
       if (!quiet) {
         if (topped > 0) {
           showToast(
-            `Wallets aligned to ${syncDate} sales — topped up TSh ${topped.toLocaleString()}`,
+            `Wallets aligned for last ${daysBack + 1} day(s) — topped up TSh ${topped.toLocaleString()}`,
             'success'
           );
+        } else if (warnCount > 0) {
+          const sample = results.find((r) => r.warnings?.length)?.warnings?.[0];
+          showToast(sample || 'Some branches could not align (check M-Pesa wallet assignment)', 'warning');
         } else {
-          showToast(`Wallets already match digital sales for ${syncDate}`, 'info');
+          showToast(`Wallets already match digital sales through ${syncDate}`, 'info');
         }
       }
       return res.data;

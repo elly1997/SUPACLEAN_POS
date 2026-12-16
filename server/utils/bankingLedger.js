@@ -3,6 +3,7 @@
  * Balances feed Admin → Banking; expense/deposit posts keep P&L and wallets in sync.
  */
 const db = require('../database/query');
+const { toSqlDateString } = require('./businessDate');
 
 const ENTRY_TYPES = {
   OPENING: 'opening',
@@ -22,12 +23,7 @@ function num(v, fallback = 0) {
 }
 
 function normalizeDate(value) {
-  if (!value) return null;
-  const s = String(value).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString().slice(0, 10);
+  return toSqlDateString(value);
 }
 
 async function getAccountById(accountId) {
@@ -413,6 +409,63 @@ function methodNormList(methods) {
 }
 
 /**
+ * Sum collection_in already on the wallet for this branch/day's digital sales.
+ * Counts by linked transaction/order business day (not ledger entry_date) so a receipt
+ * posted on day D+1 still covers day-D sales and DAYSYNC cannot double-post.
+ */
+async function sumPostedDigitalCollectionsForDay({
+  accountId,
+  branchId,
+  date,
+  methods,
+}) {
+  const { sqlActiveOrdersOnly, sqlActiveTransactionsOnly } = require('./orderVoidFilter');
+  const norms = methodNormList(methods);
+  const ph = norms.map(() => '?').join(', ');
+  const txMethod = normalizedMethodSql('t.payment_method');
+  const orderMethod = normalizedMethodSql('o.payment_method');
+
+  const txPosted = await db.get(
+    `SELECT COALESCE(SUM(l.amount), 0) AS total
+     FROM banking_ledger l
+     JOIN transactions t ON t.id = l.transaction_id
+     LEFT JOIN orders o ON o.id = t.order_id
+     WHERE l.account_id = ?
+       AND l.entry_type = ?
+       AND l.direction = 'in'
+       AND DATE(t.transaction_date) = ?::date
+       AND COALESCE(t.branch_id, o.branch_id) = ?
+       AND ${txMethod} IN (${ph})
+       ${sqlActiveTransactionsOnly('t')}`,
+    [Number(accountId), ENTRY_TYPES.COLLECTION_IN, date, Number(branchId), ...norms]
+  );
+
+  const orderPosted = await db.get(
+    `SELECT COALESCE(SUM(l.amount), 0) AS total
+     FROM banking_ledger l
+     JOIN orders o ON o.id = l.order_id
+     WHERE l.account_id = ?
+       AND l.entry_type = ?
+       AND l.direction = 'in'
+       AND l.transaction_id IS NULL
+       AND DATE(o.order_date) = ?::date
+       AND o.branch_id = ?
+       AND o.payment_status = 'paid_full'
+       AND ${orderMethod} IN (${ph})
+       ${sqlActiveOrdersOnly('o')}
+       AND NOT EXISTS (
+         SELECT 1 FROM transactions t
+         WHERE t.order_id = o.id
+           AND t.transaction_type = 'payment_received'
+           AND COALESCE(t.is_voided, FALSE) = FALSE
+       )`,
+    [Number(accountId), ENTRY_TYPES.COLLECTION_IN, date, Number(branchId), ...norms]
+  );
+
+  return num(txPosted?.total) + num(orderPosted?.total);
+}
+
+/**
  * Bring account collection_in for this branch/day up to an expected sales total.
  * Uses a single idempotent DAYSYNC ledger row for any remaining gap (fixes under-posts
  * like MN 84k M-Pesa sales vs 58k wallet after partial sync).
@@ -425,6 +478,7 @@ async function alignAccountToExpected({
   accountId,
   expected,
   createdBy = 'Reconcile',
+  methods = null,
 }) {
   const target = num(expected);
   const syncRef = `DAYSYNC:${syncKey}:B${branchId}:${date}`;
@@ -433,21 +487,30 @@ async function alignAccountToExpected({
     [syncRef]
   );
 
-  // Count all inflows on this wallet for the day. Do not require branch_id match —
-  // older posts sometimes omitted branch_id and that blocked the 84k vs 58k top-up.
-  const postedRow = await db.get(
-    `SELECT COALESCE(SUM(amount), 0) AS total
-     FROM banking_ledger
-     WHERE account_id = ?
-       AND entry_date = ?::date
-       AND entry_type = ?
-       AND direction = 'in'
-       AND (branch_id IS NULL OR branch_id = ?)`,
-    [Number(accountId), date, ENTRY_TYPES.COLLECTION_IN, Number(branchId)]
-  );
-  const postedRaw = num(postedRow?.total);
-  const syncAmount = num(existingSync?.amount);
-  const postedWithoutSync = Math.max(0, postedRaw - syncAmount);
+  let postedWithoutSync = 0;
+  if (methods && methods.length) {
+    postedWithoutSync = await sumPostedDigitalCollectionsForDay({
+      accountId,
+      branchId,
+      date,
+      methods,
+    });
+  } else {
+    // Fallback: same-day entry_date totals excluding this DAYSYNC row
+    const postedRow = await db.get(
+      `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM banking_ledger
+       WHERE account_id = ?
+         AND entry_date = ?::date
+         AND entry_type = ?
+         AND direction = 'in'
+         AND (branch_id IS NULL OR branch_id = ?)
+         AND (reference_number IS NULL OR reference_number <> ?)`,
+      [Number(accountId), date, ENTRY_TYPES.COLLECTION_IN, Number(branchId), syncRef]
+    );
+    postedWithoutSync = num(postedRow?.total);
+  }
+
   const gap = Math.round((target - postedWithoutSync) * 100) / 100;
 
   if (existingSync?.id) {
@@ -515,86 +578,106 @@ async function syncBranchDigitalCollectionsForDay({
     const norms = methodNormList(methods);
     const ph = norms.map(() => '?').join(', ');
 
-    // 1) Every payment_received txn for this channel/day (source of truth for money in)
-    const txMethodExpr = normalizedMethodSql('t.payment_method');
-    const txRows = await db.all(
-      `SELECT t.id, t.amount, t.payment_method, t.order_id,
-              o.receipt_number,
-              left(COALESCE(t.transaction_date, t.created_at)::text, 10) AS entry_date
-       FROM transactions t
-       LEFT JOIN orders o ON o.id = t.order_id
-       WHERE t.transaction_type = 'payment_received'
-         AND DATE(COALESCE(t.transaction_date, t.created_at)) = ?::date
-         AND COALESCE(t.branch_id, o.branch_id) = ?
-         AND ${txMethodExpr} IN (${ph})
-         ${sqlActiveTransactionsOnly('t')}
-         AND NOT EXISTS (
-           SELECT 1 FROM banking_ledger l
-           WHERE l.transaction_id = t.id AND l.entry_type = ?
-         )`,
-      [ymd, bid, ...norms, ENTRY_TYPES.COLLECTION_IN]
-    );
+    try {
+      // 1) Every payment_received txn for this channel/day (source of truth for money in)
+      // Note: transactions has no created_at — use transaction_date only.
+      const txMethodExpr = normalizedMethodSql('t.payment_method');
+      const txRows = await db.all(
+        `SELECT t.id, t.amount, t.payment_method, t.order_id,
+                o.receipt_number,
+                left(t.transaction_date::text, 10) AS entry_date
+         FROM transactions t
+         LEFT JOIN orders o ON o.id = t.order_id
+         WHERE t.transaction_type = 'payment_received'
+           AND DATE(t.transaction_date) = ?::date
+           AND COALESCE(t.branch_id, o.branch_id) = ?
+           AND ${txMethodExpr} IN (${ph})
+           ${sqlActiveTransactionsOnly('t')}
+           AND NOT EXISTS (
+             SELECT 1 FROM banking_ledger l
+             WHERE l.transaction_id = t.id AND l.entry_type = ?
+           )`,
+        [ymd, bid, ...norms, ENTRY_TYPES.COLLECTION_IN]
+      );
 
-    for (const t of txRows || []) {
-      const row = await postDigitalCollection({
-        channel,
-        transactionId: t.id,
-        orderId: t.order_id,
-        branchId: bid,
-        date: t.entry_date || ymd,
-        amount: t.amount,
-        receiptNumber: t.receipt_number,
-        createdBy,
-      });
-      if (row?.id) posted += 1;
-      else skipped += 1;
-    }
+      for (const t of txRows || []) {
+        const row = await postDigitalCollection({
+          channel,
+          transactionId: t.id,
+          orderId: t.order_id,
+          branchId: bid,
+          date: t.entry_date || ymd,
+          amount: t.amount,
+          receiptNumber: t.receipt_number,
+          createdBy,
+        });
+        if (row?.id) posted += 1;
+        else skipped += 1;
+      }
 
-    // 2) Paid-in-full at create with NO payment_received rows (same rule as cash/M-Pesa sales)
-    const methodExpr = normalizedMethodSql('o.payment_method');
-    const paidFullOrders = await db.all(
-      `SELECT o.id, o.receipt_number, o.paid_amount, o.payment_method,
-              left(o.order_date::text, 10) AS entry_date
-       FROM orders o
-       WHERE o.branch_id = ?
-         AND DATE(o.order_date) = ?::date
-         AND o.payment_status = 'paid_full'
-         AND o.paid_amount > 0
-         AND ${methodExpr} IN (${ph})
-         ${sqlActiveOrdersOnly('o')}
-         AND NOT EXISTS (
-           SELECT 1 FROM transactions t
-           WHERE t.order_id = o.id
-             AND t.transaction_type = 'payment_received'
-             AND COALESCE(t.is_voided, FALSE) = FALSE
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM banking_ledger l
-           WHERE l.order_id = o.id AND l.entry_type = ?
-         )`,
-      [bid, ymd, ...norms, ENTRY_TYPES.COLLECTION_IN]
-    );
+      // 2) Paid-in-full at create with NO payment_received rows (same rule as cash/M-Pesa sales)
+      const methodExpr = normalizedMethodSql('o.payment_method');
+      const paidFullOrders = await db.all(
+        `SELECT o.id, o.receipt_number, o.paid_amount, o.payment_method,
+                left(o.order_date::text, 10) AS entry_date
+         FROM orders o
+         WHERE o.branch_id = ?
+           AND DATE(o.order_date) = ?::date
+           AND o.payment_status = 'paid_full'
+           AND o.paid_amount > 0
+           AND ${methodExpr} IN (${ph})
+           ${sqlActiveOrdersOnly('o')}
+           AND NOT EXISTS (
+             SELECT 1 FROM transactions t
+             WHERE t.order_id = o.id
+               AND t.transaction_type = 'payment_received'
+               AND COALESCE(t.is_voided, FALSE) = FALSE
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM banking_ledger l
+             WHERE l.order_id = o.id AND l.entry_type = ?
+           )`,
+        [bid, ymd, ...norms, ENTRY_TYPES.COLLECTION_IN]
+      );
 
-    for (const o of paidFullOrders || []) {
-      const row = await postDigitalCollection({
-        channel,
-        orderId: o.id,
-        branchId: bid,
-        date: o.entry_date || ymd,
-        amount: o.paid_amount,
-        receiptNumber: o.receipt_number,
-        createdBy,
-      });
-      if (row?.id) posted += 1;
-      else skipped += 1;
+      for (const o of paidFullOrders || []) {
+        const row = await postDigitalCollection({
+          channel,
+          orderId: o.id,
+          branchId: bid,
+          date: o.entry_date || ymd,
+          amount: o.paid_amount,
+          receiptNumber: o.receipt_number,
+          createdBy,
+        });
+        if (row?.id) posted += 1;
+        else skipped += 1;
+      }
+    } catch (channelErr) {
+      warnings.push(`${channel} collection backfill failed: ${channelErr.message}`);
     }
   }
 
-  // 3) Align wallets to Cash Management totals (M-Pesa alone; card+bank share company bank)
+  // 3) Align wallets to Cash Management / reconciled summary totals
   try {
     const mpesaWallet = await resolveDigitalCollectionAccount(bid, 'mpesa');
     if (mpesaWallet?.id) {
-      const expectedMpesa = await calculateMobileMoneyReceived(ymd, bid);
+      const computedMpesa = num(await calculateMobileMoneyReceived(ymd, bid));
+      const summaryRow = await db.get(
+        `SELECT mobile_money_sales, is_reconciled
+         FROM daily_cash_summaries
+         WHERE date = ?::date AND branch_id = ?`,
+        [ymd, bid]
+      );
+      const summaryMpesa = num(summaryRow?.mobile_money_sales);
+      const reconciled =
+        summaryRow &&
+        (summaryRow.is_reconciled === true ||
+          summaryRow.is_reconciled === 1 ||
+          String(summaryRow.is_reconciled).toLowerCase() === 'true');
+      // Locked reconcile total wins. Never Math.max with computed — that re-introduced
+      // WP duplicates when order_date and payment_received fell on different days.
+      const expectedMpesa = reconciled ? summaryMpesa : computedMpesa;
       const alignment = await alignAccountToExpected({
         syncKey: 'mpesa',
         label: 'Mobile money',
@@ -603,8 +686,14 @@ async function syncBranchDigitalCollectionsForDay({
         accountId: mpesaWallet.id,
         expected: expectedMpesa,
         createdBy,
+        methods: channelMethods.mpesa,
       });
-      alignments.push({ channel: 'mpesa', account_id: mpesaWallet.id, ...alignment });
+      alignments.push({
+        channel: 'mpesa',
+        account_id: mpesaWallet.id,
+        expected_source: reconciled ? 'reconciled_summary' : 'computed',
+        ...alignment,
+      });
       if (alignment.topped_up > 0) posted += 1;
     }
   } catch (alignErr) {
@@ -614,7 +703,7 @@ async function syncBranchDigitalCollectionsForDay({
   try {
     const companyBank = await resolveDigitalCollectionAccount(bid, 'bank');
     if (companyBank?.id) {
-      const bankSales = await calculateBankReceived(ymd, bid);
+      const bankSales = num(await calculateBankReceived(ymd, bid));
       const alignment = await alignAccountToExpected({
         syncKey: 'company',
         label: 'Bank transfer',
@@ -623,6 +712,7 @@ async function syncBranchDigitalCollectionsForDay({
         accountId: companyBank.id,
         expected: bankSales,
         createdBy,
+        methods: channelMethods.bank,
       });
       alignments.push({ channel: 'company', account_id: companyBank.id, ...alignment });
       if (alignment.topped_up > 0) posted += 1;

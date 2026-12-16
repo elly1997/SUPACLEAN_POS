@@ -45,6 +45,15 @@ function buildTransactionBranchClause(branchId, tAlias = 't') {
  */
 async function calculatePaidInFullOrderSales(date, branchId, methods) {
   const { clause: methodClause, params: methodParams } = buildMethodInClause(methods, 'o');
+  // Only count paid_full POS lines that never got a payment_received row.
+  // If a collection TX exists (often on a later day), that TX date owns the money —
+  // counting both caused DAYSYNC duplicates (e.g. WP 11k on order day + receipt day).
+  const noPaymentTx = `AND NOT EXISTS (
+         SELECT 1 FROM transactions t
+         WHERE t.order_id = o.id
+           AND t.transaction_type = 'payment_received'
+           AND COALESCE(t.is_voided, FALSE) = FALSE
+       )`;
   if (branchId == null) {
     const row = await db.get(
       `SELECT COALESCE(SUM(o.paid_amount), 0) AS total
@@ -53,7 +62,8 @@ async function calculatePaidInFullOrderSales(date, branchId, methods) {
          AND o.payment_status = 'paid_full'
          AND o.paid_amount > 0
          ${methodClause}
-         ${sqlActiveOrdersOnly('o')}`,
+         ${sqlActiveOrdersOnly('o')}
+         ${noPaymentTx}`,
       [date, ...methodParams]
     );
     return parseFloat(row?.total || 0);
@@ -66,7 +76,8 @@ async function calculatePaidInFullOrderSales(date, branchId, methods) {
        AND o.payment_status = 'paid_full'
        AND o.paid_amount > 0
        ${methodClause}
-       ${sqlActiveOrdersOnly('o')}`,
+       ${sqlActiveOrdersOnly('o')}
+       ${noPaymentTx}`,
     [date, branchId, ...methodParams]
   );
   return parseFloat(row?.total || 0);

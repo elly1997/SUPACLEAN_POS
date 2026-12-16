@@ -263,15 +263,17 @@ router.delete('/:id', authenticate, requireRole('admin'), async (req, res) => {
 });
 
 /**
- * Align wallet balances to Cash Management digital sales for a day.
- * Body: { date?: YYYY-MM-DD, branch_id?: number } — omit branch_id to sync every branch.
+ * Align wallet balances to Cash Management digital sales for one or more days.
+ * Body: { date?: YYYY-MM-DD, days_back?: number, branch_id?: number }
+ * — omit branch_id to sync every branch; days_back includes prior calendar days (default 0).
  */
 router.post('/sync-collections', authenticate, requireRole('admin'), async (req, res) => {
   try {
-    const ymd =
+    const endYmd =
       req.body?.date && String(req.body.date).trim()
         ? String(req.body.date).trim().slice(0, 10)
         : new Date().toISOString().slice(0, 10);
+    const daysBack = Math.min(31, Math.max(0, Number(req.body?.days_back) || 0));
     const createdBy = req.user?.fullName || req.user?.username || 'admin';
     let branchIds = [];
     if (req.body?.branch_id != null && req.body.branch_id !== '' && req.body.branch_id !== 'all') {
@@ -280,16 +282,33 @@ router.post('/sync-collections', authenticate, requireRole('admin'), async (req,
       const rows = await db.all(`SELECT id FROM branches ORDER BY id`, []);
       branchIds = (rows || []).map((r) => Number(r.id)).filter((n) => Number.isFinite(n));
     }
-    const results = [];
-    for (const bid of branchIds) {
-      const out = await syncBranchDigitalCollectionsForDay({
-        branchId: bid,
-        date: ymd,
-        createdBy,
-      });
-      results.push(out);
+
+    const dates = [];
+    const end = new Date(`${endYmd}T12:00:00`);
+    for (let i = daysBack; i >= 0; i -= 1) {
+      const d = new Date(end);
+      d.setDate(d.getDate() - i);
+      dates.push(d.toISOString().slice(0, 10));
     }
-    res.json({ date: ymd, branches: results.length, results });
+
+    const results = [];
+    for (const ymd of dates) {
+      for (const bid of branchIds) {
+        const out = await syncBranchDigitalCollectionsForDay({
+          branchId: bid,
+          date: ymd,
+          createdBy,
+        });
+        results.push(out);
+      }
+    }
+    res.json({
+      date: endYmd,
+      days_back: daysBack,
+      dates,
+      branches: branchIds.length,
+      results,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
