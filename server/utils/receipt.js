@@ -9,35 +9,33 @@ function parseReceiptNumber(receiptNumber) {
   const raw = String(receiptNumber || '').trim();
   const parenYearMatch = raw.match(/\s*\((\d{2})\)\s*$/);
   const strippedYear = raw.replace(/\s*\(\d{2}\)\s*$/, '').trim();
-  const prefixed = strippedYear.match(/^([A-Za-z0-9]{2,10})\s+(\d+)-(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?$/);
-  if (prefixed) {
-    const yearStr = prefixed[5] || (parenYearMatch ? parenYearMatch[1] : null);
-    const year2 = yearStr ? String(yearStr).slice(-2) : null;
-    const coreBase = `${prefixed[2]}-${prefixed[3]}-${prefixed[4]}`;
-    return {
-      prefix: prefixed[1].toUpperCase(),
-      sequence: parseInt(prefixed[2], 10),
-      day: parseInt(prefixed[3], 10),
-      month: parseInt(prefixed[4], 10),
-      year: year2 ? parseInt(year2, 10) : null,
-      core: year2 ? `${coreBase}-${year2}` : coreBase,
-    };
+
+  // Trailing seq-day-month — works for bare, spaced, glued ("MN1-17-6"), and mangled ("MN MN MN1-17-6")
+  const tail = strippedYear.match(/(\d+)-(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?$/);
+  if (!tail) {
+    return { prefix: null, sequence: null, day: null, month: null, year: null, core: strippedYear };
   }
-  const plain = strippedYear.match(/^(\d+)-(\d{1,2})-(\d{1,2})(?:-(\d{2,4}))?$/);
-  if (plain) {
-    const yearStr = plain[4] || (parenYearMatch ? parenYearMatch[1] : null);
-    const year2 = yearStr ? String(yearStr).slice(-2) : null;
-    const coreBase = `${plain[1]}-${plain[2]}-${plain[3]}`;
-    return {
-      prefix: null,
-      sequence: parseInt(plain[1], 10),
-      day: parseInt(plain[2], 10),
-      month: parseInt(plain[3], 10),
-      year: year2 ? parseInt(year2, 10) : null,
-      core: year2 ? `${coreBase}-${year2}` : coreBase,
-    };
-  }
-  return { prefix: null, sequence: null, day: null, month: null, year: null, core: strippedYear };
+
+  const sequence = parseInt(tail[1], 10);
+  const day = parseInt(tail[2], 10);
+  const month = parseInt(tail[3], 10);
+  const yearStr = tail[4] || (parenYearMatch ? parenYearMatch[1] : null);
+  const year2 = yearStr ? String(yearStr).slice(-2) : null;
+  const coreBase = `${tail[1]}-${tail[2]}-${tail[3]}`;
+  const core = year2 ? `${coreBase}-${year2}` : coreBase;
+
+  const before = strippedYear.slice(0, strippedYear.length - tail[0].length);
+  const letterCodes = before.match(/[A-Za-z]{2,10}/g);
+  const prefix = letterCodes && letterCodes.length ? letterCodes[letterCodes.length - 1].toUpperCase() : null;
+
+  return {
+    prefix,
+    sequence,
+    day,
+    month,
+    year: year2 ? parseInt(year2, 10) : null,
+    core,
+  };
 }
 
 function formatYear2(year) {
@@ -232,36 +230,108 @@ async function nextBranchReceiptSequence(branchId, prefix, day, month, dateStr) 
 }
 
 /**
- * For bulk import: attach branch prefix to spreadsheet ids like "1-17-6" → "UH 1-17-6".
+ * Attach branch prefix to manual / import ids like "1-17-6" → "UH 1-17-6".
+ * If the manager already typed the branch code ("UH 1-17-6"), keep it (must match branch).
  * Pass `prefix` when already loaded to avoid a DB hit per row.
  */
 async function normalizeReceiptNumberForBranch(receiptId, branchId, prefixOverride) {
-  const raw = String(receiptId || '').trim();
+  const raw = String(receiptId || '')
+    .replace(/_/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!raw) return { ok: false, error: 'Receipt id is empty' };
-  const prefix =
-    prefixOverride !== undefined
-      ? prefixOverride
-      : await getBranchReceiptPrefix(branchId);
+  const prefix = String(
+    prefixOverride !== undefined ? prefixOverride : await getBranchReceiptPrefix(branchId) || ''
+  )
+    .trim()
+    .toUpperCase();
   const parsed = parseReceiptNumber(raw);
   if (!parsed.core || !/^\d+-\d{1,2}-\d{1,2}(-\d{2})?$/.test(parsed.core)) {
     return { ok: false, error: `Invalid receipt format: ${raw}` };
   }
   if (!prefix) {
-    return { ok: true, receiptNumber: parsed.core };
+    // No branch code configured — store core only (legacy)
+    return { ok: true, receiptNumber: parsed.core, core: parsed.core, prefix: null };
   }
   if (parsed.prefix) {
     if (parsed.prefix !== prefix) {
       return {
         ok: false,
-        error: `Receipt prefix "${parsed.prefix}" does not match branch prefix "${prefix}"`,
+        error: `Receipt prefix "${parsed.prefix}" does not match this branch code "${prefix}". Use "${prefix} …" or enter the number without a prefix.`,
       };
     }
-    return { ok: true, receiptNumber: buildPrefixedReceiptNumber(parsed.prefix, parsed.sequence, parsed.day, parsed.month, parsed.year) };
+    const receiptNumber = buildPrefixedReceiptNumber(
+      parsed.prefix,
+      parsed.sequence,
+      parsed.day,
+      parsed.month
+    );
+    return { ok: true, receiptNumber, core: parsed.core, prefix };
   }
-  return {
-    ok: true,
-    receiptNumber: buildPrefixedReceiptNumber(prefix, parsed.sequence, parsed.day, parsed.month, parsed.year),
-  };
+  // Manager typed bare id — write branch code automatically
+  const receiptNumber = buildPrefixedReceiptNumber(prefix, parsed.sequence, parsed.day, parsed.month);
+  return { ok: true, receiptNumber, core: parsed.core, prefix, auto_prefixed: true };
+}
+
+/** Variants to match legacy bare ids and prefixed ids for one branch. */
+function receiptLookupVariants(receiptId, branchPrefix) {
+  const raw = String(receiptId || '').replace(/\s+/g, ' ').trim();
+  const parsed = parseReceiptNumber(raw);
+  const prefix = String(branchPrefix || '').trim().toUpperCase();
+  const set = new Set();
+  if (raw) set.add(raw);
+  if (parsed.core) set.add(parsed.core);
+  if (parsed.prefix && parsed.sequence != null) {
+    set.add(buildPrefixedReceiptNumber(parsed.prefix, parsed.sequence, parsed.day, parsed.month));
+  }
+  if (prefix && parsed.sequence != null && parsed.day != null && parsed.month != null) {
+    set.add(buildPrefixedReceiptNumber(prefix, parsed.sequence, parsed.day, parsed.month));
+  }
+  return [...set].filter(Boolean);
+}
+
+/**
+ * Duplicate check for a normalized receipt at a branch.
+ * Treats bare "7-28-11" and "KN 7-28-11" as the same id within that branch.
+ */
+async function findExistingReceiptOwnerInBranch(receiptNumber, branchId, queryClient = null) {
+  const cleaned = String(receiptNumber || '').trim();
+  if (!cleaned) return { exists: false };
+  if (branchId == null || branchId === '') {
+    return findExistingReceiptOwner(cleaned, queryClient);
+  }
+  const prefix = await getBranchReceiptPrefix(branchId);
+  const variants = receiptLookupVariants(cleaned, prefix).map((v) => v.toUpperCase());
+  if (!variants.length) return { exists: false };
+
+  if (queryClient) {
+    const ph = variants.map((_, i) => `$${i + 2}`).join(', ');
+    const res = await queryClient.query(
+      `SELECT receipt_number, customer_id, branch_id
+       FROM orders
+       WHERE branch_id = $1
+         AND COALESCE(is_voided, FALSE) = FALSE
+         AND UPPER(TRIM(receipt_number)) IN (${ph})
+       ORDER BY id ASC
+       LIMIT 1`,
+      [Number(branchId), ...variants]
+    );
+    const row = res.rows[0];
+    return row ? { exists: true, ...row } : { exists: false };
+  }
+
+  const ph = variants.map(() => '?').join(', ');
+  const row = await db.get(
+    `SELECT receipt_number, customer_id, branch_id
+     FROM orders
+     WHERE branch_id = ?
+       AND COALESCE(is_voided, FALSE) = FALSE
+       AND UPPER(TRIM(receipt_number)) IN (${ph})
+     ORDER BY id ASC
+     LIMIT 1`,
+    [Number(branchId), ...variants]
+  );
+  return row ? { exists: true, ...row } : { exists: false };
 }
 
 // Generate unique receipt number: {prefix }?{sequence}-{DD}-{MM} (per branch when branchId set).
@@ -514,7 +584,9 @@ module.exports = {
   getBranchReceiptPrefix,
   buildPrefixedReceiptNumber,
   normalizeReceiptNumberForBranch,
+  receiptLookupVariants,
   formatBranchReceiptLine,
   allocateBranchReceiptSequence,
   findExistingReceiptOwner,
+  findExistingReceiptOwnerInBranch,
 };

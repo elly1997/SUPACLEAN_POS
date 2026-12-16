@@ -361,7 +361,8 @@ export const getOrderDashboardStats = () => api.get('/orders/dashboard-stats');
 export const searchOrdersByCustomer = (params = {}) => api.get('/orders/search/customer', { params });
 export const getReceiptQRCode = (receiptNumber) => api.get(`/orders/receipt/${receiptNumber}/qrcode`);
 export const getOrder = (id) => api.get(`/orders/${id}`);
-export const getOrderByReceipt = (receiptNumber) => api.get(`/orders/receipt/${receiptNumber}`);
+export const getOrderByReceipt = (receiptNumber, params) =>
+  api.get(`/orders/receipt/${encodeURIComponent(receiptNumber)}`, { params });
 // Partial receipt search for the Collection page (matches any part of the receipt number)
 export const searchReceipts = (q) => api.get('/orders/search/receipt', { params: { q } });
 export const generateReceiptNumber = (forDate = null, branchId = null) =>

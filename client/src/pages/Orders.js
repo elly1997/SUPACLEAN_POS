@@ -587,7 +587,11 @@ const Orders = () => {
     e.preventDefault();
     if (!selectedOrderForPayment) return;
 
-    const receiptOrders = orders.filter((o) => o.receipt_number === selectedOrderForPayment.receipt_number);
+    const receiptOrders = orders.filter(
+      (o) =>
+        o.receipt_number === selectedOrderForPayment.receipt_number &&
+        Number(o.branch_id) === Number(selectedOrderForPayment.branch_id)
+    );
     const receiptTotal = roundMoney(
       (receiptOrders.length > 0 ? receiptOrders : [selectedOrderForPayment]).reduce(
         (sum, item) => sum + (parseFloat(item.total_amount) || 0),
@@ -1057,13 +1061,16 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
     }
   };
 
-  // Group orders by receipt number (newest receipts first)
+  // Group orders by branch + receipt number (newest receipts first).
+  // Branch is required in the key so bare "7-28-11" at KN never merges with UH.
   const groupOrdersByReceipt = (ordersList) => {
     const grouped = {};
     ordersList.forEach(order => {
       const receiptNum = order.receipt_number;
-      if (!grouped[receiptNum]) {
-        grouped[receiptNum] = {
+      const groupKey = `${order.branch_id ?? 'none'}::${String(receiptNum || '').trim().toUpperCase()}`;
+      if (!grouped[groupKey]) {
+        grouped[groupKey] = {
+          group_key: groupKey,
           receipt_number: receiptNum,
           customer_id: order.customer_id,
           customer_name: order.customer_name,
@@ -1085,7 +1092,7 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
           order_ids: []
         };
       }
-      const g = grouped[receiptNum];
+      const g = grouped[groupKey];
       if (order.order_date && (!g.order_date || new Date(order.order_date) > new Date(g.order_date))) {
         g.order_date = order.order_date;
       }
@@ -1137,17 +1144,21 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
     });
   };
 
-  const loadReceiptDetail = useCallback(async (receiptNumber, fallbackItems = []) => {
+  const loadReceiptDetail = useCallback(async (receiptNumber, fallbackItems = [], branchId = null) => {
+    const detailKey =
+      branchId != null ? `${branchId}::${String(receiptNumber || '').trim().toUpperCase()}` : receiptNumber;
     setReceiptDetails((prev) => ({
       ...prev,
-      [receiptNumber]: { ...(prev[receiptNumber] || {}), loading: true, error: null },
+      [detailKey]: { ...(prev[detailKey] || {}), loading: true, error: null },
     }));
     try {
-      const res = await getOrderByReceipt(receiptNumber);
+      const params = {};
+      if (branchId != null && branchId !== '') params.branch_id = branchId;
+      const res = await getOrderByReceipt(receiptNumber, params);
       const order = res?.data || null;
       setReceiptDetails((prev) => ({
         ...prev,
-        [receiptNumber]: { order, loading: false, error: order ? null : 'Order not found' },
+        [detailKey]: { order, loading: false, error: order ? null : 'Order not found' },
       }));
     } catch (err) {
       // Fall back to list items so managers still see a maximized panel
@@ -1162,7 +1173,7 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
         : null;
       setReceiptDetails((prev) => ({
         ...prev,
-        [receiptNumber]: {
+        [detailKey]: {
           order: fallbackOrder,
           loading: false,
           error: fallbackOrder ? null : (err.response?.data?.error || err.message || 'Failed to load details'),
@@ -1187,15 +1198,24 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
     }, { replace: true });
   }, [searchParams, setSearchParams, loadReceiptDetail]);
 
-  const toggleReceiptExpansion = (receiptNumber, fallbackItems = []) => {
+  const receiptGroupKey = (receiptGroup) =>
+    receiptGroup?.group_key ||
+    `${receiptGroup?.branch_id ?? 'none'}::${String(receiptGroup?.receipt_number || '').trim().toUpperCase()}`;
+
+  const toggleReceiptExpansion = (receiptGroupOrNumber, fallbackItems = []) => {
+    const isGroup = receiptGroupOrNumber && typeof receiptGroupOrNumber === 'object';
+    const receiptNumber = isGroup ? receiptGroupOrNumber.receipt_number : receiptGroupOrNumber;
+    const groupKey = isGroup ? receiptGroupKey(receiptGroupOrNumber) : String(receiptGroupOrNumber || '');
+    const items = isGroup ? receiptGroupOrNumber.items || fallbackItems : fallbackItems;
+    const branchId = isGroup ? receiptGroupOrNumber.branch_id : items[0]?.branch_id;
     const newExpanded = new Set(expandedReceipts);
-    if (newExpanded.has(receiptNumber)) {
-      newExpanded.delete(receiptNumber);
+    if (newExpanded.has(groupKey)) {
+      newExpanded.delete(groupKey);
       setOpenOverflowMenu(null);
     } else {
-      newExpanded.add(receiptNumber);
-      if (!receiptDetails[receiptNumber]?.order) {
-        loadReceiptDetail(receiptNumber, fallbackItems);
+      newExpanded.add(groupKey);
+      if (!receiptDetails[groupKey]?.order) {
+        loadReceiptDetail(receiptNumber, items, branchId);
       }
     }
     setExpandedReceipts(newExpanded);
@@ -1219,8 +1239,9 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
 
   const renderReceiptActions = (receiptGroup, { compact = false } = {}) => {
     const balance = receiptGroup.total_amount - receiptGroup.paid_amount;
-    const isExpanded = expandedReceipts.has(receiptGroup.receipt_number);
-    const menuOpen = openOverflowMenu === receiptGroup.receipt_number;
+    const gKey = receiptGroupKey(receiptGroup);
+    const isExpanded = expandedReceipts.has(gKey);
+    const menuOpen = openOverflowMenu === gKey;
     const archivedOrVoided = receiptGroup.is_archived || receiptGroup.is_voided;
     const voidPending = pendingVoidReceipts.has(
       String(receiptGroup.receipt_number || '').trim().toUpperCase()
@@ -1285,7 +1306,7 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
         <button
           type="button"
           className={`dk-btn dk-btn--${isExpanded ? 'primary' : 'secondary'} dk-btn--sm`}
-          onClick={() => toggleReceiptExpansion(receiptGroup.receipt_number, receiptGroup.items)}
+          onClick={() => toggleReceiptExpansion(receiptGroup)}
           aria-expanded={isExpanded}
         >
           {isExpanded ? 'Minimize' : 'Details'}
@@ -1298,7 +1319,7 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
             aria-expanded={menuOpen}
             onClick={(e) => {
               e.stopPropagation();
-              setOpenOverflowMenu(menuOpen ? null : receiptGroup.receipt_number);
+              setOpenOverflowMenu(menuOpen ? null : gKey);
             }}
           >
             More
@@ -1362,14 +1383,14 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
   };
 
   const renderExpandedDetail = (receiptGroup) => {
-    const detail = receiptDetails[receiptGroup.receipt_number] || {};
+    const detail = receiptDetails[receiptGroupKey(receiptGroup)] || {};
     return (
       <ReceiptDetailPanel
         order={detail.order}
         items={receiptGroup.items}
         loading={!!detail.loading}
         error={detail.error}
-        onClose={() => toggleReceiptExpansion(receiptGroup.receipt_number, receiptGroup.items)}
+        onClose={() => toggleReceiptExpansion(receiptGroup)}
         actions={
           !receiptGroup.is_archived && !receiptGroup.is_voided ? (
             <>
@@ -2011,7 +2032,7 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
             const balance = receiptGroup.total_amount - receiptGroup.paid_amount;
             const itemCount = receiptGroup.items.length;
             return (
-              <div key={receiptGroup.receipt_number} className="orders-list-card dk-queue-card">
+              <div key={receiptGroupKey(receiptGroup)} className="orders-list-card dk-queue-card">
                 <div className="orders-list-card-header">
                   <strong>{formatReceiptForDisplay(receiptGroup.receipt_number, receiptGroup.items)}</strong>
                   <span
@@ -2041,7 +2062,7 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
                 <div className="orders-list-card-actions">
                   {renderReceiptActions(receiptGroup)}
                 </div>
-                {expandedReceipts.has(receiptGroup.receipt_number) && (
+                {expandedReceipts.has(receiptGroupKey(receiptGroup)) && (
                   <div className="orders-list-card-detail">
                     {renderExpandedDetail(receiptGroup)}
                   </div>
@@ -2085,18 +2106,18 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
             </thead>
             <tbody>
               {consolidatedOrders.map((receiptGroup) => {
-                const isExpanded = expandedReceipts.has(receiptGroup.receipt_number);
+                const isExpanded = expandedReceipts.has(receiptGroupKey(receiptGroup));
                 const balance = receiptGroup.total_amount - receiptGroup.paid_amount;
                 const itemCount = receiptGroup.items.length;
                 
                 return (
-                  <Fragment key={receiptGroup.receipt_number}>
+                  <Fragment key={receiptGroupKey(receiptGroup)}>
                     {/* Main consolidated row */}
                     <tr className="receipt-group-row" style={{ backgroundColor: isExpanded ? 'var(--bg-hover)' : 'transparent' }}>
                       <td>
                         <button
                           className="expand-btn"
-                          onClick={() => toggleReceiptExpansion(receiptGroup.receipt_number, receiptGroup.items)}
+                          onClick={() => toggleReceiptExpansion(receiptGroup)}
                           style={{ 
                             background: 'none', 
                             border: 'none', 
@@ -2259,7 +2280,11 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
 
       {/* Receive Payment Modal */}
       {showReceivePaymentModal && selectedOrderForPayment && (() => {
-        const receiptOrders = orders.filter((o) => o.receipt_number === selectedOrderForPayment.receipt_number);
+        const receiptOrders = orders.filter(
+          (o) =>
+            o.receipt_number === selectedOrderForPayment.receipt_number &&
+            Number(o.branch_id) === Number(selectedOrderForPayment.branch_id)
+        );
         const source = receiptOrders.length > 0 ? receiptOrders : [selectedOrderForPayment];
         const receiptTotal = roundMoney(source.reduce((sum, item) => sum + (parseFloat(item.total_amount) || 0), 0));
         const receiptPaid = roundMoney(source.reduce((sum, item) => sum + (parseFloat(item.paid_amount) || 0), 0));

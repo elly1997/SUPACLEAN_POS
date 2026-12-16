@@ -40,12 +40,14 @@ export default function ReceiptDetailPanel({
 
   if (!order) return null;
 
+  // Prefer caller-provided items (branch-scoped list) over API all_items so
+  // bare receipt ids never display another branch's lines in the panel.
   const lineItems =
-    (order.all_items && order.all_items.length > 0
-      ? order.all_items
-      : items && items.length > 0
-        ? items
-        : [order]);
+    items && items.length > 0
+      ? items
+      : order.all_items && order.all_items.length > 0
+        ? order.all_items
+        : [order];
   const { receiptTotal, receiptPaid, balanceDue } = getReceiptTotals(order, lineItems);
   const status = order.status === 'processing' ? 'pending' : order.status;
 

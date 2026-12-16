@@ -12,9 +12,11 @@ const {
   getBranchReceiptPrefix,
   buildPrefixedReceiptNumber,
   normalizeReceiptNumberForBranch,
+  receiptLookupVariants,
   allocateBranchReceiptSequence,
   generateReceiptNumberAsync,
   findExistingReceiptOwner,
+  findExistingReceiptOwnerInBranch,
 } = require('../utils/receipt');
 const {
   generateOrderReceiptSms,
@@ -549,16 +551,49 @@ router.get('/collection-queue', authenticate, requireBranchAccess(), async (req,
   }
 });
 
-// Get order by receipt number - returns ALL items for the receipt with aggregated totals
-// Case-insensitive receipt number search (receipt numbers are global identifiers, not branch-scoped)
+// Get order by receipt number - returns ALL items for the receipt with aggregated totals.
+// Scoped by branch so bare ids like "7-28-11" never merge KN + UH lines.
 router.get('/receipt/:receiptNumber', authenticate, requireReceiptAccess(), async (req, res) => {
   const { receiptNumber } = req.params;
-  
+
   try {
-    // Get ALL orders for this receipt number (case-insensitive) across all branches.
-    // A receipt number is a global identifier; we do NOT filter by the user's branch so
-    // that lookups succeed even when the receipt lives on a different branch or when
-    // the user has no branch yet.
+    const isAdmin = req.user?.role === 'admin';
+    let branchId =
+      req.query.branch_id != null && req.query.branch_id !== ''
+        ? Number(req.query.branch_id)
+        : getEffectiveBranchId(req);
+    if (!isAdmin && req.user?.branchId != null) {
+      branchId = Number(req.user.branchId);
+    }
+
+    const inputParsed = parseReceiptNumber(receiptNumber);
+    let prefix = null;
+    if (branchId != null && Number.isFinite(branchId)) {
+      prefix = await getBranchReceiptPrefix(branchId);
+    } else if (inputParsed.prefix) {
+      prefix = inputParsed.prefix;
+    }
+
+    if ((branchId == null || !Number.isFinite(branchId)) && !inputParsed.prefix) {
+      return res.status(400).json({
+        error: 'Select a branch to look up this receipt ID (it may exist at more than one branch).',
+        code: 'RECEIPT_BRANCH_REQUIRED',
+      });
+    }
+
+    const variants = receiptLookupVariants(receiptNumber, prefix).map((v) => v.toUpperCase());
+    if (!variants.length) {
+      return res.status(404).json({ error: 'Receipt not found' });
+    }
+
+    const ph = variants.map(() => '?').join(', ');
+    const params = [...variants];
+    let branchSql = '';
+    if (branchId != null && Number.isFinite(branchId)) {
+      branchSql = 'AND o.branch_id = ?';
+      params.push(branchId);
+    }
+
     const allOrders = await db.all(
       `SELECT o.*, s.name as service_name, s.description as service_description,
               c.name as customer_name, c.phone as customer_phone, c.email as customer_email,
@@ -575,29 +610,38 @@ router.get('/receipt/:receiptNumber', authenticate, requireReceiptAccess(), asyn
        LEFT JOIN items i ON o.item_id = i.id
        LEFT JOIN branches b ON o.branch_id = b.id
        LEFT JOIN loyalty_points lp ON lp.customer_id = c.id
-       WHERE UPPER(o.receipt_number) = UPPER(?)
+       WHERE UPPER(TRIM(o.receipt_number)) IN (${ph})
+         ${branchSql}
+         AND COALESCE(o.is_voided, FALSE) = FALSE
        ORDER BY o.id`,
-      [receiptNumber]
+      params
     );
-    
+
     if (!allOrders || allOrders.length === 0) {
       return res.status(404).json({ error: 'Receipt not found' });
     }
-    
-    // Calculate receipt totals
+
+    const branchIds = [
+      ...new Set((allOrders || []).map((o) => Number(o.branch_id)).filter((n) => Number.isFinite(n))),
+    ];
+    if (branchIds.length > 1) {
+      return res.status(400).json({
+        error: 'This receipt ID exists at more than one branch. Open it from the branch Orders list.',
+        code: 'RECEIPT_AMBIGUOUS_BRANCH',
+        branches: branchIds,
+      });
+    }
+
     const receiptTotal = allOrders.reduce((sum, o) => sum + (parseFloat(o.total_amount) || 0), 0);
     const receiptPaid = allOrders.reduce((sum, o) => sum + (parseFloat(o.paid_amount) || 0), 0);
-    
-    // Return first order with receipt totals and all items
-    const mainOrder = {
+
+    res.json({
       ...allOrders[0],
       total_amount: receiptTotal,
       paid_amount: receiptPaid,
       receipt_item_count: allOrders.length,
-      all_items: allOrders
-    };
-    
-    res.json(mainOrder);
+      all_items: allOrders,
+    });
   } catch (err) {
     console.error('Error fetching order by receipt:', err);
     res.status(500).json({ error: err.message });
@@ -1227,7 +1271,11 @@ router.post('/batch', authenticate, requireBranchAccess(), requirePermission('ca
         return res.status(400).json({ error: norm.error || `Invalid receipt ID: ${trimmedManual}` });
       }
       sharedReceiptNumber = norm.receiptNumber;
-      const existingOwner = await findExistingReceiptOwner(sharedReceiptNumber, client);
+      const existingOwner = await findExistingReceiptOwnerInBranch(
+        sharedReceiptNumber,
+        orderBranchId,
+        client
+      );
       if (existingOwner.exists) {
         await client.query('ROLLBACK');
         return res.status(409).json({
@@ -1821,7 +1869,10 @@ router.post('/', authenticate, requireBranchAccess(), requirePermission('canCrea
           return res.status(400).json({ error: norm.error || `Invalid receipt ID: ${receipt_number}` });
         }
         const normalizedReceipt = norm.receiptNumber;
-        const existingOwner = await findExistingReceiptOwner(normalizedReceipt);
+        const existingOwner = await findExistingReceiptOwnerInBranch(
+          normalizedReceipt,
+          orderBranchId
+        );
         if (existingOwner.exists && Number(existingOwner.customer_id) !== Number(customer_id)) {
           return res.status(409).json({
             error: `Duplicate receipt ID "${normalizedReceipt}". This receipt ID is already assigned to another customer at this branch.`,

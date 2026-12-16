@@ -2235,10 +2235,11 @@ Phone: ${customer.phone}
                         type="text"
                         value={manualReceiptNumber}
                         onChange={(e) => setManualReceiptNumber(e.target.value)}
-                        placeholder="e.g. 145-19-03 (26)"
+                        placeholder={branch?.code ? `e.g. 145-19-03 or ${branch.code} 145-19-03` : 'e.g. 145-19-03'}
                       />
                       <small className="form-hint">
-                        Leave blank for automatic ID (including catch-up days). Enter only to match a paper receipt number.
+                        Leave blank for automatic ID. If you type a number without the branch code
+                        {branch?.code ? ` (${branch.code})` : ''}, it is added automatically. If you already include the branch code, it is kept as written.
                       </small>
                     </div>
 
