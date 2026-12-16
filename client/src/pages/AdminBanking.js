@@ -7,8 +7,7 @@ import {
   createBankAccount,
   updateBankAccount,
   deleteBankAccount,
-  getBankingLedgerAll,
-  getBankAccountLedger,
+  getBankingStatement,
   transferBankAccount,
   withdrawBankAccount,
   creditBankAccount,
@@ -20,12 +19,15 @@ import { useBusinessDay } from '../contexts/BusinessDayContext';
 import { getBusinessTodayYmd } from '../utils/businessDate';
 import './AdminBanking.css';
 
+const BANKING_OPENING_CUTOFF = '2026-12-15';
+
 const emptyAccountForm = {
   name: '',
   account_number: '',
   account_type: 'bank',
   branch_id: '',
   opening_balance: '0',
+  opening_balance_date: BANKING_OPENING_CUTOFF,
   notes: '',
   is_active: true,
 };
@@ -59,11 +61,7 @@ const AdminBanking = () => {
   const [moveForm, setMoveForm] = useState(emptyMoveForm);
   const [saving, setSaving] = useState(false);
   const [statementAccountId, setStatementAccountId] = useState('all');
-  const [statementStart, setStatementStart] = useState(() => {
-    const d = new Date();
-    d.setDate(1);
-    return d.toISOString().slice(0, 10);
-  });
+  const [statementStart, setStatementStart] = useState(BANKING_OPENING_CUTOFF);
   const [statementEnd, setStatementEnd] = useState(() => getBusinessTodayYmd());
   const [downloadingStatement, setDownloadingStatement] = useState(false);
   /** Ignore backdrop dismiss until the open gesture finishes (prevents instant collapse). */
@@ -194,12 +192,18 @@ const AdminBanking = () => {
         account_type: account.account_type === 'mpesa' ? 'mpesa' : 'bank',
         branch_id: account.branch_id != null ? String(account.branch_id) : '',
         opening_balance: String(account.opening_balance ?? 0),
+        opening_balance_date:
+          String(account.opening_balance_date || '').slice(0, 10) || BANKING_OPENING_CUTOFF,
         notes: account.notes || '',
         is_active: account.is_active !== false && account.is_active !== 0,
       });
     } else {
       setEditingAccount(null);
-      setForm(defaults ? { ...emptyAccountForm, ...defaults } : emptyAccountForm);
+      setForm(
+        defaults
+          ? { ...emptyAccountForm, opening_balance_date: getBusinessTodayYmd(), ...defaults }
+          : { ...emptyAccountForm, opening_balance_date: getBusinessTodayYmd() }
+      );
     }
     setWorkspace('accounts');
     setShowForm(true);
@@ -230,12 +234,18 @@ const AdminBanking = () => {
     }
     setSaving(true);
     try {
+      if (!form.opening_balance_date) {
+        showToast('Opening balance date is required', 'error');
+        setSaving(false);
+        return;
+      }
       const payload = {
         name: form.name.trim(),
         account_number: form.account_number.trim() || null,
         account_type: form.account_type,
         branch_id: form.branch_id || null,
         opening_balance: Number(form.opening_balance) || 0,
+        opening_balance_date: form.opening_balance_date,
         notes: form.notes.trim() || null,
         is_active: form.is_active,
       };
@@ -334,23 +344,18 @@ const AdminBanking = () => {
     setDownloadingStatement(true);
     try {
       const params = {
-        start_date: statementStart || undefined,
+        start_date: statementStart || BANKING_OPENING_CUTOFF,
         end_date: statementEnd || undefined,
-        limit: 5000,
       };
       if (filterBranch !== 'all') params.branch_id = filterBranch;
+      if (statementAccountId !== 'all') params.account_id = statementAccountId;
 
-      let rows = [];
-      if (statementAccountId !== 'all') {
-        const res = await getBankAccountLedger(statementAccountId, params);
-        rows = Array.isArray(res.data) ? res.data : [];
-      } else {
-        const res = await getBankingLedgerAll(params);
-        rows = Array.isArray(res.data) ? res.data : [];
-      }
+      const res = await getBankingStatement(params);
+      const statements = Array.isArray(res.data?.statements) ? res.data.statements : [];
+      const rows = statements.flatMap((stmt) => stmt.rows || []);
 
       if (!rows.length) {
-        showToast('No movements in this date range', 'info');
+        showToast('No movements in this date range (from each account opening date onward)', 'info');
         return;
       }
 
@@ -362,28 +367,32 @@ const AdminBanking = () => {
         'Entry type',
         'Direction',
         'Amount',
+        'Balance',
         'Counterparty',
         'Reference',
         'Description',
       ];
       const lines = [
         header.map(csvEscape).join(','),
-        ...rows.map((row) =>
-          [
+        ...rows.map((row) => {
+          const entryType = String(row.entry_type || '').replace(/_/g, ' ');
+          const isOpenClose = entryType === 'month open' || entryType === 'month close';
+          return [
             String(row.entry_date || '').slice(0, 10),
             row.account_name || '',
             row.account_type || '',
             row.branch_name || 'Company-wide',
-            String(row.entry_type || '').replace(/_/g, ' '),
-            row.direction === 'in' ? 'In' : 'Out',
-            Number(row.amount || 0),
+            entryType,
+            isOpenClose ? '' : row.direction === 'in' ? 'In' : 'Out',
+            isOpenClose ? '' : Number(row.amount || 0),
+            Number(row.balance || 0),
             row.counterparty_name || '',
             row.reference_number || '',
             row.description || '',
           ]
             .map(csvEscape)
-            .join(',')
-        ),
+            .join(',');
+        }),
       ];
       const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -426,6 +435,10 @@ const AdminBanking = () => {
         <div className="banking-account-meta">
           {acc.account_number ? <span>{acc.account_number}</span> : null}
           <span>{acc.branch_name || 'Company-wide'}</span>
+          <span>
+            Open {fmt(acc.opening_balance)} as of{' '}
+            {String(acc.opening_balance_date || BANKING_OPENING_CUTOFF).slice(0, 10)}
+          </span>
           {(acc.is_active === false || acc.is_active === 0) && <span>Inactive</span>}
         </div>
       </div>
@@ -625,6 +638,19 @@ const AdminBanking = () => {
                     value={form.opening_balance}
                     onChange={(e) => setForm({ ...form, opening_balance: e.target.value })}
                   />
+                </div>
+                <div className="form-group">
+                  <label>Opening balance as of *</label>
+                  <input
+                    type="date"
+                    value={form.opening_balance_date || ''}
+                    max={getBusinessTodayYmd()}
+                    onChange={(e) => setForm({ ...form, opening_balance_date: e.target.value })}
+                    required
+                  />
+                  <p className="banking-form-hint" style={{ marginTop: 6 }}>
+                    Ledger movements before this date are ignored — only this opening plus later transactions count.
+                  </p>
                 </div>
                 <div className="form-group">
                   <label>Notes</label>
@@ -864,7 +890,7 @@ const AdminBanking = () => {
       {workspace === 'export' && (
         <SurfaceCard className="banking-list-card" title="Download statement">
           <p className="banking-section-blurb">
-            Export ledger movements as CSV. Uses the branch filter above when a branch is selected.
+            CSV from each account’s opening balance date onward, with monthly opening/closing rows and a running balance. Pre-opening history is excluded.
           </p>
           <div className="banking-statement-form">
             <label>

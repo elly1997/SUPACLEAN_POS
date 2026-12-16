@@ -3,7 +3,10 @@
  * Balances feed Admin → Banking; expense/deposit posts keep P&L and wallets in sync.
  */
 const db = require('../database/query');
-const { toSqlDateString } = require('./businessDate');
+const { toSqlDateString, getBusinessTodayYmd } = require('./businessDate');
+
+/** Default cutoff when banking wallets were seeded with opening balances. */
+const DEFAULT_OPENING_BALANCE_DATE = '2026-12-15';
 
 const ENTRY_TYPES = {
   OPENING: 'opening',
@@ -15,6 +18,8 @@ const ENTRY_TYPES = {
   WITHDRAWAL_OUT: 'withdrawal_out', // wallet → cash (not P&L expense)
   ADJUSTMENT_IN: 'adjustment_in',
   ADJUSTMENT_OUT: 'adjustment_out',
+  MONTH_OPEN: 'month_open', // statement-only synthetic
+  MONTH_CLOSE: 'month_close', // statement-only synthetic
 };
 
 function num(v, fallback = 0) {
@@ -26,24 +31,30 @@ function normalizeDate(value) {
   return toSqlDateString(value);
 }
 
+function accountOpeningDate(account) {
+  return normalizeDate(account?.opening_balance_date) || DEFAULT_OPENING_BALANCE_DATE;
+}
+
 async function getAccountById(accountId) {
   if (accountId == null || accountId === '') return null;
   return db.get('SELECT * FROM bank_accounts WHERE id = ?', [Number(accountId)]);
 }
 
 /**
- * Running balance = opening_balance + sum(in) − sum(out) from ledger.
+ * Running balance = opening_balance + ledger in/out on or after opening_balance_date only.
  */
 async function getAccountBalance(accountId) {
   const account = await getAccountById(accountId);
   if (!account) return null;
+  const openDate = accountOpeningDate(account);
   const row = await db.get(
     `SELECT
        COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE 0 END), 0) AS inflow,
        COALESCE(SUM(CASE WHEN direction = 'out' THEN amount ELSE 0 END), 0) AS outflow
      FROM banking_ledger
-     WHERE account_id = ?`,
-    [Number(accountId)]
+     WHERE account_id = ?
+       AND entry_date >= ?::date`,
+    [Number(accountId), openDate]
   );
   const opening = num(account.opening_balance);
   const inflow = num(row?.inflow);
@@ -51,6 +62,7 @@ async function getAccountBalance(accountId) {
   return {
     account_id: Number(accountId),
     opening_balance: opening,
+    opening_balance_date: openDate,
     inflow,
     outflow,
     balance: opening + inflow - outflow,
@@ -73,23 +85,24 @@ async function listAccountsWithBalances({ branchId = null, accountType = null, a
     clauses.push('COALESCE(a.is_active, TRUE) = TRUE');
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  // Single query: opening + ledger in/out (avoids N+1 that made Banking load shake/stall)
+  // Single query: opening + ledger in/out from each account's opening_balance_date onward
   const accounts = await db.all(
     `SELECT a.*,
             b.name AS branch_name,
             b.code AS branch_code,
+            COALESCE(a.opening_balance_date, DATE '${DEFAULT_OPENING_BALANCE_DATE}') AS opening_balance_date,
             COALESCE(agg.inflow, 0) AS inflow,
             COALESCE(agg.outflow, 0) AS outflow,
             (COALESCE(a.opening_balance, 0) + COALESCE(agg.inflow, 0) - COALESCE(agg.outflow, 0)) AS balance
      FROM bank_accounts a
      LEFT JOIN branches b ON b.id = a.branch_id
-     LEFT JOIN (
-       SELECT account_id,
-              SUM(CASE WHEN direction = 'in' THEN amount ELSE 0 END) AS inflow,
-              SUM(CASE WHEN direction = 'out' THEN amount ELSE 0 END) AS outflow
-       FROM banking_ledger
-       GROUP BY account_id
-     ) agg ON agg.account_id = a.id
+     LEFT JOIN LATERAL (
+       SELECT SUM(CASE WHEN l.direction = 'in' THEN l.amount ELSE 0 END) AS inflow,
+              SUM(CASE WHEN l.direction = 'out' THEN l.amount ELSE 0 END) AS outflow
+       FROM banking_ledger l
+       WHERE l.account_id = a.id
+         AND l.entry_date >= COALESCE(a.opening_balance_date, DATE '${DEFAULT_OPENING_BALANCE_DATE}')
+     ) agg ON TRUE
      ${where}
      ORDER BY a.account_type, COALESCE(b.name, ''), a.name`,
     params
@@ -99,7 +112,33 @@ async function listAccountsWithBalances({ branchId = null, accountType = null, a
     balance: num(acc.balance),
     inflow: num(acc.inflow),
     outflow: num(acc.outflow),
+    opening_balance: num(acc.opening_balance),
+    opening_balance_date: normalizeDate(acc.opening_balance_date) || DEFAULT_OPENING_BALANCE_DATE,
   }));
+}
+
+/** Remove ledger rows before an account's opening_balance_date (already baked into opening). */
+async function purgeLedgerBeforeOpeningDate(accountId = null) {
+  if (accountId != null) {
+    const account = await getAccountById(accountId);
+    if (!account) return { deleted: 0 };
+    const openDate = accountOpeningDate(account);
+    const result = await db.run(
+      `DELETE FROM banking_ledger
+       WHERE account_id = ?
+         AND entry_date < ?::date`,
+      [Number(accountId), openDate]
+    );
+    return { deleted: Number(result.changes || 0), opening_balance_date: openDate };
+  }
+  const result = await db.run(
+    `DELETE FROM banking_ledger l
+     USING bank_accounts a
+     WHERE l.account_id = a.id
+       AND l.entry_date < COALESCE(a.opening_balance_date, DATE '${DEFAULT_OPENING_BALANCE_DATE}')`,
+    []
+  );
+  return { deleted: Number(result.changes || 0) };
 }
 
 function normalizePaymentMethod(method) {
@@ -283,10 +322,16 @@ async function postBankDepositIn({ depositId, accountId, branchId, date, amount,
     [Number(depositId), ENTRY_TYPES.DEPOSIT_IN]
   );
   if (existing?.id) return existing;
+  const account = await getAccountById(accountId);
+  const ymd = normalizeDate(date);
+  const openDate = accountOpeningDate(account);
+  if (ymd && openDate && ymd < openDate) {
+    return null;
+  }
   return postLedgerEntry({
     accountId,
     branchId,
-    entryDate: date,
+    entryDate: ymd || date,
     entryType: ENTRY_TYPES.DEPOSIT_IN,
     direction: 'in',
     amount,
@@ -348,13 +393,20 @@ async function postDigitalCollection({
     return null;
   }
 
+  const ymd = normalizeDate(date);
+  const openDate = accountOpeningDate(wallet);
+  if (ymd && openDate && ymd < openDate) {
+    // Opening balance already includes history before the cutoff — do not post again.
+    return null;
+  }
+
   const label =
     ch === 'mpesa' ? 'Mobile money' : ch === 'card' ? 'Card (company bank)' : 'Bank transfer';
 
   return postLedgerEntry({
     accountId: wallet.id,
     branchId,
-    entryDate: date,
+    entryDate: ymd || date,
     entryType: ENTRY_TYPES.COLLECTION_IN,
     direction: 'in',
     amount: amt,
@@ -575,6 +627,12 @@ async function syncBranchDigitalCollectionsForDay({
       continue;
     }
 
+    const walletOpen = accountOpeningDate(wallet);
+    if (walletOpen && ymd < walletOpen) {
+      // Do not backfill collections before the wallet's opening balance date
+      continue;
+    }
+
     const norms = methodNormList(methods);
     const ph = norms.map(() => '?').join(', ');
 
@@ -662,39 +720,42 @@ async function syncBranchDigitalCollectionsForDay({
   try {
     const mpesaWallet = await resolveDigitalCollectionAccount(bid, 'mpesa');
     if (mpesaWallet?.id) {
-      const computedMpesa = num(await calculateMobileMoneyReceived(ymd, bid));
-      const summaryRow = await db.get(
-        `SELECT mobile_money_sales, is_reconciled
-         FROM daily_cash_summaries
-         WHERE date = ?::date AND branch_id = ?`,
-        [ymd, bid]
-      );
-      const summaryMpesa = num(summaryRow?.mobile_money_sales);
-      const reconciled =
-        summaryRow &&
-        (summaryRow.is_reconciled === true ||
-          summaryRow.is_reconciled === 1 ||
-          String(summaryRow.is_reconciled).toLowerCase() === 'true');
-      // Locked reconcile total wins. Never Math.max with computed — that re-introduced
-      // WP duplicates when order_date and payment_received fell on different days.
-      const expectedMpesa = reconciled ? summaryMpesa : computedMpesa;
-      const alignment = await alignAccountToExpected({
-        syncKey: 'mpesa',
-        label: 'Mobile money',
-        branchId: bid,
-        date: ymd,
-        accountId: mpesaWallet.id,
-        expected: expectedMpesa,
-        createdBy,
-        methods: channelMethods.mpesa,
-      });
-      alignments.push({
-        channel: 'mpesa',
-        account_id: mpesaWallet.id,
-        expected_source: reconciled ? 'reconciled_summary' : 'computed',
-        ...alignment,
-      });
-      if (alignment.topped_up > 0) posted += 1;
+      const walletOpen = accountOpeningDate(mpesaWallet);
+      if (!walletOpen || ymd >= walletOpen) {
+        const computedMpesa = num(await calculateMobileMoneyReceived(ymd, bid));
+        const summaryRow = await db.get(
+          `SELECT mobile_money_sales, is_reconciled
+           FROM daily_cash_summaries
+           WHERE date = ?::date AND branch_id = ?`,
+          [ymd, bid]
+        );
+        const summaryMpesa = num(summaryRow?.mobile_money_sales);
+        const reconciled =
+          summaryRow &&
+          (summaryRow.is_reconciled === true ||
+            summaryRow.is_reconciled === 1 ||
+            String(summaryRow.is_reconciled).toLowerCase() === 'true');
+        // Locked reconcile total wins. Never Math.max with computed — that re-introduced
+        // WP duplicates when order_date and payment_received fell on different days.
+        const expectedMpesa = reconciled ? summaryMpesa : computedMpesa;
+        const alignment = await alignAccountToExpected({
+          syncKey: 'mpesa',
+          label: 'Mobile money',
+          branchId: bid,
+          date: ymd,
+          accountId: mpesaWallet.id,
+          expected: expectedMpesa,
+          createdBy,
+          methods: channelMethods.mpesa,
+        });
+        alignments.push({
+          channel: 'mpesa',
+          account_id: mpesaWallet.id,
+          expected_source: reconciled ? 'reconciled_summary' : 'computed',
+          ...alignment,
+        });
+        if (alignment.topped_up > 0) posted += 1;
+      }
     }
   } catch (alignErr) {
     warnings.push(`mpesa day align failed: ${alignErr.message}`);
@@ -703,19 +764,22 @@ async function syncBranchDigitalCollectionsForDay({
   try {
     const companyBank = await resolveDigitalCollectionAccount(bid, 'bank');
     if (companyBank?.id) {
-      const bankSales = num(await calculateBankReceived(ymd, bid));
-      const alignment = await alignAccountToExpected({
-        syncKey: 'company',
-        label: 'Bank transfer',
-        branchId: bid,
-        date: ymd,
-        accountId: companyBank.id,
-        expected: bankSales,
-        createdBy,
-        methods: channelMethods.bank,
-      });
-      alignments.push({ channel: 'company', account_id: companyBank.id, ...alignment });
-      if (alignment.topped_up > 0) posted += 1;
+      const bankOpen = accountOpeningDate(companyBank);
+      if (!bankOpen || ymd >= bankOpen) {
+        const bankSales = num(await calculateBankReceived(ymd, bid));
+        const alignment = await alignAccountToExpected({
+          syncKey: 'company',
+          label: 'Bank transfer',
+          branchId: bid,
+          date: ymd,
+          accountId: companyBank.id,
+          expected: bankSales,
+          createdBy,
+          methods: channelMethods.bank,
+        });
+        alignments.push({ channel: 'company', account_id: companyBank.id, ...alignment });
+        if (alignment.topped_up > 0) posted += 1;
+      }
     }
   } catch (alignErr) {
     warnings.push(`company bank day align failed: ${alignErr.message}`);
@@ -888,19 +952,28 @@ async function withdrawToCash({
 }
 
 async function listLedgerEntries({ accountId, branchId = null, startDate = null, endDate = null, limit = 100 } = {}) {
-  const clauses = [];
+  const clauses = [
+    // Never surface movements before each account's opening balance date
+    `l.entry_date >= COALESCE(a.opening_balance_date, DATE '${DEFAULT_OPENING_BALANCE_DATE}')`,
+  ];
   const params = [];
   if (accountId != null) {
     clauses.push('l.account_id = ?');
     params.push(Number(accountId));
+    const account = await getAccountById(accountId);
+    const openDate = accountOpeningDate(account);
+    const start = normalizeDate(startDate);
+    if (start && start > openDate) {
+      clauses.push('l.entry_date >= ?::date');
+      params.push(start);
+    }
+  } else if (startDate) {
+    clauses.push('l.entry_date >= ?::date');
+    params.push(normalizeDate(startDate));
   }
   if (branchId != null && branchId !== '' && branchId !== 'all') {
     clauses.push('(l.branch_id = ? OR a.branch_id = ?)');
     params.push(Number(branchId), Number(branchId));
-  }
-  if (startDate) {
-    clauses.push('l.entry_date >= ?::date');
-    params.push(normalizeDate(startDate));
   }
   if (endDate) {
     clauses.push('l.entry_date <= ?::date');
@@ -913,7 +986,8 @@ async function listLedgerEntries({ accountId, branchId = null, startDate = null,
     `SELECT l.*,
             a.name AS account_name, a.account_type,
             c.name AS counterparty_name,
-            b.name AS branch_name
+            b.name AS branch_name,
+            COALESCE(a.opening_balance_date, DATE '${DEFAULT_OPENING_BALANCE_DATE}') AS account_opening_balance_date
      FROM banking_ledger l
      JOIN bank_accounts a ON a.id = l.account_id
      LEFT JOIN bank_accounts c ON c.id = l.counterparty_account_id
@@ -925,11 +999,200 @@ async function listLedgerEntries({ accountId, branchId = null, startDate = null,
   );
 }
 
+function monthKeyFromYmd(ymd) {
+  return String(ymd || '').slice(0, 7);
+}
+
+function firstOfMonth(ymd) {
+  const s = normalizeDate(ymd);
+  return s ? `${s.slice(0, 7)}-01` : null;
+}
+
+function lastOfMonth(ymd) {
+  const s = normalizeDate(ymd);
+  if (!s) return null;
+  const [y, m] = s.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m, 0));
+  const dd = String(last.getUTCDate()).padStart(2, '0');
+  return `${y}-${String(m).padStart(2, '0')}-${dd}`;
+}
+
+function addMonthsYmd(ymd, delta) {
+  const s = normalizeDate(ymd);
+  if (!s) return null;
+  const [y, m] = s.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-01`;
+}
+
+/**
+ * Statement rows for one account: monthly opening, movements, monthly closing, running balance.
+ * Start date is clamped to opening_balance_date.
+ */
+async function buildAccountStatement({ accountId, startDate = null, endDate = null } = {}) {
+  const account = await getAccountById(accountId);
+  if (!account) return null;
+
+  const openDate = accountOpeningDate(account);
+  const end = normalizeDate(endDate) || getBusinessTodayYmd();
+  let start = normalizeDate(startDate) || openDate;
+  if (start < openDate) start = openDate;
+  if (start > end) {
+    return {
+      account,
+      opening_balance_date: openDate,
+      start_date: start,
+      end_date: end,
+      rows: [],
+    };
+  }
+
+  const branch = account.branch_id
+    ? await db.get('SELECT name FROM branches WHERE id = ?', [account.branch_id])
+    : null;
+
+  // Balance at start of range = seeded opening + net from openDate .. start-1
+  const prior = await db.get(
+    `SELECT COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE -amount END), 0) AS net
+     FROM banking_ledger
+     WHERE account_id = ?
+       AND entry_date >= ?::date
+       AND entry_date < ?::date`,
+    [Number(accountId), openDate, start]
+  );
+  let running = num(account.opening_balance) + num(prior?.net);
+
+  const entries = await db.all(
+    `SELECT l.*,
+            a.name AS account_name, a.account_type,
+            c.name AS counterparty_name,
+            b.name AS branch_name
+     FROM banking_ledger l
+     JOIN bank_accounts a ON a.id = l.account_id
+     LEFT JOIN bank_accounts c ON c.id = l.counterparty_account_id
+     LEFT JOIN branches b ON b.id = l.branch_id
+     WHERE l.account_id = ?
+       AND l.entry_date >= ?::date
+       AND l.entry_date <= ?::date
+     ORDER BY l.entry_date ASC, l.id ASC`,
+    [Number(accountId), start, end]
+  );
+
+  const byMonth = new Map();
+  for (const e of entries || []) {
+    const ymd = normalizeDate(e.entry_date) || String(e.entry_date || '').slice(0, 10);
+    const mk = monthKeyFromYmd(ymd);
+    if (!byMonth.has(mk)) byMonth.set(mk, []);
+    byMonth.get(mk).push({ ...e, entry_date: ymd });
+  }
+
+  const rows = [];
+  let cursor = firstOfMonth(start);
+  const endMonth = firstOfMonth(end);
+
+  while (cursor && cursor <= endMonth) {
+    const mk = monthKeyFromYmd(cursor);
+    const monthStart = cursor < start ? start : cursor;
+    const monthEndRaw = lastOfMonth(cursor);
+    const monthEnd = monthEndRaw > end ? end : monthEndRaw;
+    const monthEntries = byMonth.get(mk) || [];
+
+    rows.push({
+      entry_date: monthStart,
+      account_name: account.name,
+      account_type: account.account_type,
+      branch_name: branch?.name || 'Company-wide',
+      entry_type: ENTRY_TYPES.MONTH_OPEN,
+      direction: 'in',
+      amount: 0,
+      balance: running,
+      counterparty_name: '',
+      reference_number: `OPEN:${mk}`,
+      description: `Opening balance ${mk} — TSh ${running.toLocaleString()}`,
+      is_synthetic: true,
+    });
+
+    for (const e of monthEntries) {
+      const signed = e.direction === 'in' ? num(e.amount) : -num(e.amount);
+      running += signed;
+      rows.push({
+        ...e,
+        balance: running,
+        is_synthetic: false,
+      });
+    }
+
+    rows.push({
+      entry_date: monthEnd,
+      account_name: account.name,
+      account_type: account.account_type,
+      branch_name: branch?.name || 'Company-wide',
+      entry_type: ENTRY_TYPES.MONTH_CLOSE,
+      direction: 'in',
+      amount: 0,
+      balance: running,
+      counterparty_name: '',
+      reference_number: `CLOSE:${mk}`,
+      description: `Closing balance ${mk} — TSh ${running.toLocaleString()}`,
+      is_synthetic: true,
+    });
+
+    cursor = addMonthsYmd(cursor, 1);
+  }
+
+  return {
+    account: {
+      id: account.id,
+      name: account.name,
+      account_type: account.account_type,
+      opening_balance: num(account.opening_balance),
+      opening_balance_date: openDate,
+      branch_name: branch?.name || null,
+    },
+    opening_balance_date: openDate,
+    start_date: start,
+    end_date: end,
+    closing_balance: running,
+    rows,
+  };
+}
+
+async function buildStatements({
+  accountId = null,
+  branchId = null,
+  startDate = null,
+  endDate = null,
+} = {}) {
+  let accounts;
+  if (accountId != null) {
+    const one = await getAccountById(accountId);
+    accounts = one ? [one] : [];
+  } else {
+    accounts = await listAccountsWithBalances({
+      branchId: branchId === 'all' ? null : branchId,
+      activeOnly: false,
+    });
+  }
+  const statements = [];
+  for (const a of accounts || []) {
+    const stmt = await buildAccountStatement({
+      accountId: a.id,
+      startDate,
+      endDate,
+    });
+    if (stmt) statements.push(stmt);
+  }
+  return statements;
+}
+
 module.exports = {
   ENTRY_TYPES,
+  DEFAULT_OPENING_BALANCE_DATE,
+  accountOpeningDate,
   getAccountById,
   getAccountBalance,
   listAccountsWithBalances,
+  purgeLedgerBeforeOpeningDate,
   getBranchMpesaAccount,
   resolveDigitalCollectionAccount,
   isMobileMoneyMethod,
@@ -952,5 +1215,7 @@ module.exports = {
   transferBetweenAccounts,
   withdrawToCash,
   listLedgerEntries,
+  buildAccountStatement,
+  buildStatements,
   normalizeDate,
 };

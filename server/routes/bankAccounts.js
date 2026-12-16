@@ -7,12 +7,16 @@ const {
   listAccountsWithBalances,
   getAccountBalance,
   listLedgerEntries,
+  buildStatements,
   transferBetweenAccounts,
   withdrawToCash,
   postLedgerEntry,
   syncBranchDigitalCollectionsForDay,
+  purgeLedgerBeforeOpeningDate,
+  DEFAULT_OPENING_BALANCE_DATE,
   ENTRY_TYPES,
 } = require('../utils/bankingLedger');
+const { toSqlDateString, getBusinessTodayYmd } = require('../utils/businessDate');
 // postLedgerEntry + ENTRY_TYPES used by /credit
 
 function normalizeAccountType(value) {
@@ -136,6 +140,27 @@ router.get('/ledger/all', authenticate, requireRole('admin'), async (req, res) =
   }
 });
 
+/**
+ * Statement with monthly opening/closing rows and running balance.
+ * Query: account_id?, branch_id?, start_date?, end_date?
+ */
+router.get('/statement', authenticate, requireRole('admin'), async (req, res) => {
+  try {
+    const statements = await buildStatements({
+      accountId: req.query.account_id || null,
+      branchId: req.query.branch_id || null,
+      startDate: req.query.start_date || null,
+      endDate: req.query.end_date || null,
+    });
+    res.json({
+      default_opening_balance_date: DEFAULT_OPENING_BALANCE_DATE,
+      statements,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/:id/balance', authenticate, requireRole('admin'), async (req, res) => {
   try {
     const bal = await getAccountBalance(req.params.id);
@@ -168,6 +193,7 @@ router.post('/', authenticate, requireRole('admin'), async (req, res) => {
     account_type,
     branch_id,
     opening_balance,
+    opening_balance_date,
     notes,
   } = req.body;
   if (!name || !name.trim()) {
@@ -179,15 +205,19 @@ router.post('/', authenticate, requireRole('admin'), async (req, res) => {
   }
   try {
     const opening = Number(opening_balance) || 0;
+    const openDate =
+      toSqlDateString(opening_balance_date) || DEFAULT_OPENING_BALANCE_DATE || getBusinessTodayYmd();
     const result = await db.run(
-      `INSERT INTO bank_accounts (name, account_number, is_active, account_type, branch_id, opening_balance, notes)
-       VALUES (?, ?, TRUE, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO bank_accounts
+         (name, account_number, is_active, account_type, branch_id, opening_balance, opening_balance_date, notes)
+       VALUES (?, ?, TRUE, ?, ?, ?, ?, ?) RETURNING id`,
       [
         name.trim(),
         (account_number && String(account_number).trim()) || null,
         type,
         branch_id != null && branch_id !== '' ? Number(branch_id) : null,
         opening,
+        openDate,
         notes || null,
       ]
     );
@@ -202,7 +232,16 @@ router.post('/', authenticate, requireRole('admin'), async (req, res) => {
 
 router.put('/:id', authenticate, requireRole('admin'), async (req, res) => {
   const { id } = req.params;
-  const { name, account_number, is_active, account_type, branch_id, opening_balance, notes } = req.body;
+  const {
+    name,
+    account_number,
+    is_active,
+    account_type,
+    branch_id,
+    opening_balance,
+    opening_balance_date,
+    notes,
+  } = req.body;
   if (!name || !name.trim()) {
     return res.status(400).json({ error: 'Account name is required' });
   }
@@ -212,10 +251,12 @@ router.put('/:id', authenticate, requireRole('admin'), async (req, res) => {
   }
   try {
     const isActiveBoolean = is_active !== false && is_active !== 0;
+    const openDate =
+      toSqlDateString(opening_balance_date) || DEFAULT_OPENING_BALANCE_DATE || getBusinessTodayYmd();
     const result = await db.run(
       `UPDATE bank_accounts
        SET name = ?, account_number = ?, is_active = ?, account_type = ?, branch_id = ?,
-           opening_balance = ?, notes = ?
+           opening_balance = ?, opening_balance_date = ?, notes = ?
        WHERE id = ?`,
       [
         name.trim(),
@@ -224,6 +265,7 @@ router.put('/:id', authenticate, requireRole('admin'), async (req, res) => {
         type,
         branch_id != null && branch_id !== '' ? Number(branch_id) : null,
         Number(opening_balance) || 0,
+        openDate,
         notes || null,
         id,
       ]
@@ -231,6 +273,8 @@ router.put('/:id', authenticate, requireRole('admin'), async (req, res) => {
     if (result.changes === 0) {
       return res.status(404).json({ error: 'Account not found' });
     }
+    // Drop any ledger rows that fall before the new opening date (already in opening balance)
+    await purgeLedgerBeforeOpeningDate(id);
     const rows = await listAccountsWithBalances({});
     const row = rows.find((a) => Number(a.id) === Number(id));
     res.json(row);
@@ -283,6 +327,9 @@ router.post('/sync-collections', authenticate, requireRole('admin'), async (req,
       branchIds = (rows || []).map((r) => Number(r.id)).filter((n) => Number.isFinite(n));
     }
 
+    // Drop stale pre-opening ledger rows so balances match seeded opening balances
+    const purged = await purgeLedgerBeforeOpeningDate();
+
     const dates = [];
     const end = new Date(`${endYmd}T12:00:00`);
     for (let i = daysBack; i >= 0; i -= 1) {
@@ -307,6 +354,7 @@ router.post('/sync-collections', authenticate, requireRole('admin'), async (req,
       days_back: daysBack,
       dates,
       branches: branchIds.length,
+      purged_before_opening: purged.deleted || 0,
       results,
     });
   } catch (err) {

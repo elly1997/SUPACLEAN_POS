@@ -25,6 +25,14 @@ async function ensure() {
     await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS branch_id INTEGER REFERENCES branches(id)`, []);
     await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS opening_balance NUMERIC(14,2) NOT NULL DEFAULT 0`, []);
     await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS notes TEXT`, []);
+    // Cutoff: ledger before this date is ignored (opening balance already includes history up to this day).
+    await db.run(`ALTER TABLE bank_accounts ADD COLUMN IF NOT EXISTS opening_balance_date DATE`, []);
+    await db.run(
+      `UPDATE bank_accounts
+       SET opening_balance_date = DATE '2026-12-15'
+       WHERE opening_balance_date IS NULL`,
+      []
+    );
     await db.run(
       `UPDATE bank_accounts
        SET account_type = 'bank'

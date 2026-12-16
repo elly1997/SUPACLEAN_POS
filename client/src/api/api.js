@@ -988,6 +988,8 @@ export const updateBankAccount = (id, data) => api.put(`/bank-accounts/${id}`, d
 export const deleteBankAccount = (id) => api.delete(`/bank-accounts/${id}`);
 export const getBankAccountLedger = (id, params) => api.get(`/bank-accounts/${id}/ledger`, { params });
 export const getBankingLedgerAll = (params) => api.get('/bank-accounts/ledger/all', { params });
+/** Admin: statement with monthly opening/closing and running balance (respects opening_balance_date) */
+export const getBankingStatement = (params) => api.get('/bank-accounts/statement', { params });
 export const transferBankAccount = (data) => api.post('/bank-accounts/transfer', data);
 export const withdrawBankAccount = (data) => api.post('/bank-accounts/withdraw', data);
 export const creditBankAccount = (data) => api.post('/bank-accounts/credit', data);
