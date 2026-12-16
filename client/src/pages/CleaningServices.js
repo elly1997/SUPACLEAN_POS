@@ -312,10 +312,16 @@ const CleaningServices = () => {
   const handlePrint = async (id, docFromCreate) => {
     try {
       const doc = docFromCreate || (await getCleaningDocument(id)).data;
+      // Customer-facing docs: only the company FREMBO ENT bank account (no Lipa / other banks).
       let bankAccounts = [];
       try {
-        const accRes = await getActiveBankAccounts();
-        bankAccounts = Array.isArray(accRes.data) ? accRes.data : [];
+        const accRes = await getActiveBankAccounts({ account_type: 'bank' });
+        const all = Array.isArray(accRes.data) ? accRes.data : [];
+        bankAccounts = all.filter((a) =>
+          String(a.name || '')
+            .toUpperCase()
+            .includes('FREMBO')
+        );
       } catch {
         bankAccounts = [];
       }
