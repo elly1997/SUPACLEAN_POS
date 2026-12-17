@@ -72,12 +72,15 @@ async function getBranchReceiptPrefix(branchId) {
   }
 }
 
+/**
+ * Max sequence already used for this branch on this calendar day only.
+ * Do NOT scan historical LIKE %-DD-MM patterns — old/misdated receipts
+ * (e.g. UH 31-17-12 on a March order) must not inflate today's counter.
+ */
 async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dateStr, queryClient = null) {
   const runner = queryClient || db;
   const targetDay = parseInt(day, 10);
   const targetMonth = parseInt(month, 10);
-  const suffixUnpadded = `%-${targetDay}-${targetMonth}`;
-  const suffixPadded = `%-${String(targetDay).padStart(2, '0')}-${String(targetMonth).padStart(2, '0')}`;
   let rows;
   if (branchId != null) {
     const result = queryClient
@@ -85,15 +88,15 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
           `SELECT receipt_number FROM orders
            WHERE branch_id = $1
              AND COALESCE(is_voided, FALSE) = FALSE
-             AND (DATE(order_date) = $2::date OR receipt_number LIKE $3 OR receipt_number LIKE $4)`,
-          [branchId, dateStr, suffixUnpadded, suffixPadded]
+             AND DATE(order_date) = $2::date`,
+          [branchId, dateStr]
         )
       : await runner.all(
           `SELECT receipt_number FROM orders
            WHERE branch_id = ?
              AND COALESCE(is_voided, FALSE) = FALSE
-             AND (DATE(order_date) = ? OR receipt_number LIKE ? OR receipt_number LIKE ?)`,
-          [branchId, dateStr, suffixUnpadded, suffixPadded]
+             AND DATE(order_date) = ?`,
+          [branchId, dateStr]
         );
     rows = queryClient ? result.rows : result;
   } else {
@@ -102,28 +105,113 @@ async function getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dat
           `SELECT receipt_number FROM orders
            WHERE branch_id IS NULL
              AND COALESCE(is_voided, FALSE) = FALSE
-             AND (DATE(order_date) = $1::date OR receipt_number LIKE $2 OR receipt_number LIKE $3)`,
-          [dateStr, suffixUnpadded, suffixPadded]
+             AND DATE(order_date) = $1::date`,
+          [dateStr]
         )
       : await runner.all(
           `SELECT receipt_number FROM orders
            WHERE branch_id IS NULL
              AND COALESCE(is_voided, FALSE) = FALSE
-             AND (DATE(order_date) = ? OR receipt_number LIKE ? OR receipt_number LIKE ?)`,
-          [dateStr, suffixUnpadded, suffixPadded]
+             AND DATE(order_date) = ?`,
+          [dateStr]
         );
     rows = queryClient ? result.rows : result;
   }
   let maxSeq = 0;
   for (const row of rows || []) {
     const p = parseReceiptNumber(row.receipt_number);
-    if (p.prefix && prefix && p.prefix !== prefix) continue;
-    if (!p.prefix && prefix) continue;
-    if (p.day === targetDay && p.month === targetMonth && Number.isFinite(p.sequence)) {
+    if (prefix) {
+      if (p.prefix && p.prefix !== prefix) continue;
+    }
+    // Count any seq-day-month on this order_date; prefer matching DD-MM when present
+    if (!Number.isFinite(p.sequence)) continue;
+    if (p.day != null && p.month != null) {
+      if (p.day === targetDay && p.month === targetMonth) {
+        maxSeq = Math.max(maxSeq, p.sequence);
+      }
+    } else {
       maxSeq = Math.max(maxSeq, p.sequence);
     }
   }
   return maxSeq;
+}
+
+/**
+ * Collision check for auto-allocation: same branch + same calendar day only.
+ * Historical tickets that reuse DD-MM on another order_date must not block today's sequence.
+ */
+async function findExistingReceiptOwnerOnBranchDate(
+  receiptNumber,
+  branchId,
+  dateStr,
+  queryClient = null
+) {
+  const cleaned = String(receiptNumber || '').trim();
+  if (!cleaned) return { exists: false };
+  if (branchId == null || branchId === '') {
+    if (queryClient) {
+      const res = await queryClient.query(
+        `SELECT receipt_number, customer_id, branch_id
+         FROM orders
+         WHERE branch_id IS NULL
+           AND COALESCE(is_voided, FALSE) = FALSE
+           AND DATE(order_date) = $1::date
+           AND UPPER(TRIM(receipt_number)) = UPPER($2)
+         ORDER BY id ASC
+         LIMIT 1`,
+        [dateStr, cleaned]
+      );
+      const row = res.rows[0];
+      return row ? { exists: true, ...row } : { exists: false };
+    }
+    const row = await db.get(
+      `SELECT receipt_number, customer_id, branch_id
+       FROM orders
+       WHERE branch_id IS NULL
+         AND COALESCE(is_voided, FALSE) = FALSE
+         AND DATE(order_date) = ?
+         AND UPPER(TRIM(receipt_number)) = UPPER(?)
+       ORDER BY id ASC
+       LIMIT 1`,
+      [dateStr, cleaned]
+    );
+    return row ? { exists: true, ...row } : { exists: false };
+  }
+
+  const prefix = await getBranchReceiptPrefix(branchId);
+  const variants = receiptLookupVariants(cleaned, prefix).map((v) => v.toUpperCase());
+  if (!variants.length) return { exists: false };
+
+  if (queryClient) {
+    const ph = variants.map((_, i) => `$${i + 3}`).join(', ');
+    const res = await queryClient.query(
+      `SELECT receipt_number, customer_id, branch_id
+       FROM orders
+       WHERE branch_id = $1
+         AND COALESCE(is_voided, FALSE) = FALSE
+         AND DATE(order_date) = $2::date
+         AND UPPER(TRIM(receipt_number)) IN (${ph})
+       ORDER BY id ASC
+       LIMIT 1`,
+      [Number(branchId), dateStr, ...variants]
+    );
+    const row = res.rows[0];
+    return row ? { exists: true, ...row } : { exists: false };
+  }
+
+  const ph = variants.map(() => '?').join(', ');
+  const row = await db.get(
+    `SELECT receipt_number, customer_id, branch_id
+     FROM orders
+     WHERE branch_id = ?
+       AND COALESCE(is_voided, FALSE) = FALSE
+       AND DATE(order_date) = ?
+       AND UPPER(TRIM(receipt_number)) IN (${ph})
+     ORDER BY id ASC
+     LIMIT 1`,
+    [Number(branchId), dateStr, ...variants]
+  );
+  return row ? { exists: true, ...row } : { exists: false };
 }
 
 /**
@@ -161,8 +249,9 @@ async function findExistingReceiptOwner(receiptNumber, queryClient = null) {
 
 /**
  * Atomically allocate the next receipt sequence for a branch and calendar day.
- * Guarantees the resulting receipt_number does not collide with any existing order
- * (including prior years with the same DD-MM).
+ * Sequences are independent per branch and reset each calendar day (start at 1).
+ * Collision checks are scoped to the same branch + same order date so historical
+ * misdated IDs (same DD-MM on another day) cannot steal today's numbers.
  * @param {import('pg').PoolClient} [txClient] When provided, runs inside caller's transaction.
  */
 async function allocateBranchReceiptSequence(branchId, prefix, day, month, dateStr, txClient = null) {
@@ -182,18 +271,30 @@ async function allocateBranchReceiptSequence(branchId, prefix, day, month, dateS
       [bid, dateStr]
     );
     let current = Number(locked.rows[0]?.last_seq || 0);
-    if (current <= 0) {
-      const maxFromOrders = await getMaxReceiptSequenceFromOrders(branchId, prefix, day, month, dateStr, client);
-      current = Math.max(current, maxFromOrders);
-    }
+    // Floor against same-day orders so we never reuse a number already on today's tickets.
+    // (Stale high last_seq from the old history-wide seed must be reset in DB separately.)
+    const maxFromOrders = await getMaxReceiptSequenceFromOrders(
+      branchId,
+      prefix,
+      day,
+      month,
+      dateStr,
+      client
+    );
+    current = Math.max(current, maxFromOrders);
     let nextSeq = current + 1;
-    // Guard against any existing receipt collision across all years/branches
-    for (let attempt = 0; attempt < 100; attempt++) {
+    // Same branch + same calendar day only — other days/branches keep their own sequences
+    for (let attempt = 0; attempt < 500; attempt++) {
       const candidate =
         prefix && branchId != null
           ? buildPrefixedReceiptNumber(prefix, nextSeq, day, month)
           : `${nextSeq}-${parseInt(day, 10)}-${parseInt(month, 10)}`;
-      const existing = await findExistingReceiptOwner(candidate, client);
+      const existing = await findExistingReceiptOwnerOnBranchDate(
+        candidate,
+        branchId,
+        dateStr,
+        client
+      );
       if (!existing.exists) break;
       nextSeq += 1;
     }
@@ -589,4 +690,5 @@ module.exports = {
   allocateBranchReceiptSequence,
   findExistingReceiptOwner,
   findExistingReceiptOwnerInBranch,
+  findExistingReceiptOwnerOnBranchDate,
 };
