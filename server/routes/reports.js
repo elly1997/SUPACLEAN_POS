@@ -4,9 +4,23 @@ const db = require('../database/query');
 const { authenticate, requireBranchAccess, requireBranchFeature } = require('../middleware/auth');
 const { getBranchFilter } = require('../utils/branchFilter');
 const { LOYALTY_POINT_VALUE_TSH } = require('../utils/loyaltyConfig');
+const { fetchMonthlyTarget } = require('../utils/monthlyTarget');
 const usesPostgres = Boolean(process.env.DATABASE_URL);
 
+/**
+ * Leaves out the empty daily summaries of branches that have never taken an order, so they
+ * do not count as days still to reconcile. Any row holding money is always kept.
+ */
+const IN_USE_BRANCH_SQL = `AND (
+        EXISTS (SELECT 1 FROM orders o WHERE o.branch_id = d.branch_id)
+        OR COALESCE(d.cash_sales, 0) <> 0 OR COALESCE(d.book_sales, 0) <> 0
+        OR COALESCE(d.card_sales, 0) <> 0 OR COALESCE(d.mobile_money_sales, 0) <> 0
+        OR COALESCE(d.expenses_from_cash, 0) <> 0 OR COALESCE(d.expenses_from_bank, 0) <> 0
+        OR COALESCE(d.expenses_from_mpesa, 0) <> 0 OR COALESCE(d.bank_deposits, 0) <> 0
+      )`;
+
 router.use(authenticate, requireBranchFeature('reports_basic'));
+router.use(require('./reportInsights'));
 
 // Get sales report by date range (filtered by branch when user has a branch)
 router.get('/sales', requireBranchAccess(), async (req, res) => {
@@ -19,7 +33,7 @@ router.get('/sales', requireBranchAccess(), async (req, res) => {
   const branchFilter = getBranchFilter(req, 'o');
   let query = `
     SELECT 
-      DATE(o.order_date) as date,
+      CAST(DATE(o.order_date) AS TEXT) as date,
       COUNT(*) as total_orders,
       SUM(o.total_amount) as total_revenue,
       SUM(CASE WHEN o.status = 'collected' THEN o.total_amount ELSE 0 END) as collected_revenue,
@@ -27,6 +41,7 @@ router.get('/sales', requireBranchAccess(), async (req, res) => {
       SUM(CASE WHEN o.status = 'ready' THEN 1 ELSE 0 END) as ready_orders
     FROM orders o
     WHERE DATE(o.order_date) BETWEEN $1 AND $2
+      AND COALESCE(o.is_voided, FALSE) = FALSE
   `;
   if (branchFilter.clause) {
     const branchClause = branchFilter.clause.replace(/\?/g, () => '$3');
@@ -54,7 +69,7 @@ router.get('/services', requireBranchAccess(), async (req, res) => {
       SUM(o.total_amount) as total_revenue,
       AVG(o.total_amount) as average_order_value
     FROM services s
-    LEFT JOIN orders o ON s.id = o.service_id
+    LEFT JOIN orders o ON s.id = o.service_id AND COALESCE(o.is_voided, FALSE) = FALSE
   `;
   const conditions = [];
   const params = [];
@@ -269,7 +284,7 @@ router.get('/financial', requireBranchAccess(), async (req, res) => {
         break;
       default: // 'day'
         dateGrouping = `d.date`;
-        dateFormat = `d.date`;
+        dateFormat = `CAST(d.date AS TEXT)`;
     }
     
     let query = `
@@ -293,6 +308,7 @@ router.get('/financial', requireBranchAccess(), async (req, res) => {
         COUNT(CASE WHEN d.is_reconciled = TRUE THEN 1 END) as reconciled_days
       FROM daily_cash_summaries d
       WHERE d.date >= $1 AND d.date <= $2
+      ${IN_USE_BRANCH_SQL}
     `;
     
     if (branchFilter.clause) {
@@ -368,7 +384,7 @@ router.get('/profit/daily', requireBranchAccess(), async (req, res) => {
   try {
     let query = `
       SELECT 
-        d.date,
+        CAST(d.date AS TEXT) as date,
         d.branch_id,
         COALESCE(b.name, 'Branch ' || CAST(d.branch_id AS TEXT)) as branch_name,
         d.cash_sales + d.book_sales + d.card_sales + d.mobile_money_sales as revenue,
@@ -382,6 +398,7 @@ router.get('/profit/daily', requireBranchAccess(), async (req, res) => {
       FROM daily_cash_summaries d
       LEFT JOIN branches b ON b.id = d.branch_id
       WHERE d.date >= $1 AND d.date <= $2
+      ${IN_USE_BRANCH_SQL}
     `;
     
     if (branchFilter.clause) {
@@ -571,18 +588,6 @@ async function fetchSalesTotals(startDate, endDate, branchFilter) {
       ? Math.round((parseFloat(row?.collected_revenue || 0) / revenue) * 1000) / 10
       : 0,
   };
-}
-
-async function fetchMonthlyTarget(branchId) {
-  const keys = branchId != null
-    ? [`reports_monthly_target_branch_${branchId}`, 'reports_monthly_target']
-    : ['reports_monthly_target'];
-  for (const key of keys) {
-    const row = await db.get('SELECT setting_value FROM settings WHERE setting_key = $1', [key]);
-    const val = parseFloat(row?.setting_value);
-    if (Number.isFinite(val) && val > 0) return val;
-  }
-  return null;
 }
 
 // Business health snapshot: current vs prior period, ratios, alerts (Personal MBA finance layer)

@@ -757,6 +757,20 @@ export async function getBusinessHealthReport(startDate, endDate) {
 export const setReportsMonthlyTarget = (amount) =>
   api.put('/reports/monthly-target', { amount });
 
+// Decision reports (always live: stale figures would mislead)
+export const getSummaryReport = (month) => api.get('/reports/summary', { params: { month } });
+export const getRetentionReport = (month) => api.get('/reports/retention', { params: { month } });
+export const getItemsReport = (startDate, endDate) =>
+  api.get('/reports/items', { params: { start_date: startDate, end_date: endDate } });
+export const getStockReport = () => api.get('/reports/stock');
+export const getUncollectedReceipts = () => api.get('/reports/stock/receipts');
+export const getCreditReport = (month) => api.get('/reports/credit', { params: { month } });
+export const getExpenseInsight = (month) => api.get('/reports/expense-insight', { params: { month } });
+export const setExpenseClass = (category, cls) =>
+  api.put('/reports/expense-insight/class', { category, class: cls });
+export const getBankingReport = (startDate, endDate) =>
+  api.get('/reports/banking', { params: { start_date: startDate, end_date: endDate } });
+
 // Settings (offline-first)
 export async function getSettings() {
   if (isOffline()) {

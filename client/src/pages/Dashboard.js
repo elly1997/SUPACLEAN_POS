@@ -204,9 +204,7 @@ const Dashboard = () => {
   };
 
   const viewInReports = () => {
-    const end = new Date().toISOString().split('T')[0];
-    const start = new Date(new Date().setDate(new Date().getDate() - 6)).toISOString().split('T')[0];
-    navigate(`/reports?start=${start}&end=${end}`);
+    navigate('/reports');
   };
 
   // Group orders by receipt_number so one receipt = one card (same receipt number not shown twice)
@@ -275,7 +273,7 @@ const Dashboard = () => {
               type="button"
               className="dk-btn dk-btn--secondary dk-btn--md"
               onClick={viewInReports}
-              title="Open reports (last 7 days)"
+              title="Open reports"
             >
               Reports
             </button>
