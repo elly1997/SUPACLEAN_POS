@@ -21,7 +21,8 @@ function openDB() {
   });
 }
 
-export async function addToQueue(method, url, body = null) {
+/** branchId: the branch the action was made for (null = all branches), so a later branch switch cannot redirect it. */
+export async function addToQueue(method, url, body = null, branchId = null) {
   try {
     const db = await openDB();
     return await new Promise((resolve, reject) => {
@@ -31,6 +32,7 @@ export async function addToQueue(method, url, body = null) {
         method: method.toUpperCase(),
         url,
         body,
+        branchId,
         headers: null, // Set when replaying from current localStorage token
         createdAt: new Date().toISOString()
       };

@@ -16,7 +16,7 @@ import './PriceList.css';
 
 const PriceList = () => {
   const { showToast, ToastContainer } = useToast();
-  const { isAdmin, user } = useAuth();
+  const { isAdmin } = useAuth();
   const [items, setItems] = useState([]);
   const [services, setServices] = useState([]);
   const [branches, setBranches] = useState([]);

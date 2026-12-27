@@ -404,7 +404,7 @@ const AdminBanking = () => {
               moveAccountOptions.find((acc) => String(acc.id) === String(statementAccountId))?.name ||
                 `account-${statementAccountId}`
             )
-              .replace(/[^\w\-]+/g, '_')
+              .replace(/[^\w-]+/g, '_')
               .slice(0, 40);
       a.href = url;
       a.download = `banking-statement-${accountLabel}-${statementStart || 'start'}-to-${statementEnd || 'end'}.csv`;

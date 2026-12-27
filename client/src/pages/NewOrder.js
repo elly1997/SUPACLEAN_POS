@@ -153,7 +153,7 @@ function pushRecent(type, id) {
 
 const NewOrder = () => {
   const { showToast, ToastContainer } = useToast();
-  const { selectedBranchId, branch, user, hasPermission } = useAuth();
+  const { selectedBranchId, branch, user } = useAuth();
   const cartItemsScroll = useScrollPanel({ axis: 'y' });
   const customerDropdownScroll = useScrollPanel({ axis: 'y' });
   // For non-admin: use branch from auth. For admin: use selectedBranchId (branch switcher) or fallback to user's branch.

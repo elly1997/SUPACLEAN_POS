@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 const db = require('../database/query');
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
-const { authenticate } = require('../middleware/auth');
+const { authenticateSession } = require('../middleware/auth');
 const sessionCache = require('../utils/sessionCache');
 
 const WEAK_DEFAULT_PASSWORDS = new Set(['admin123', 'password', '12345678', 'changeme']);
@@ -74,9 +74,10 @@ router.post('/login', loginLimiter, async (req, res) => {
     const mustChangePassword =
       isTruthyFlag(user.must_change_password) || WEAK_DEFAULT_PASSWORDS.has(String(password));
 
-    // Flag weak passwords in DB so verify/session also sees it
+    // Flag weak passwords before issuing the session: every later request is checked against this column.
     if (mustChangePassword && !isTruthyFlag(user.must_change_password)) {
-      db.run('UPDATE users SET must_change_password = TRUE WHERE id = $1', [user.id]).catch(() => {});
+      await db.run('UPDATE users SET must_change_password = TRUE WHERE id = $1', [user.id]);
+      sessionCache.invalidateUser(user.id);
     }
 
     const sessionToken = generateSessionToken();
@@ -118,7 +119,7 @@ router.post('/login', loginLimiter, async (req, res) => {
 });
 
 // Change password (authenticated) — clears must_change_password and optionally revokes other sessions
-router.post('/change-password', authenticate, async (req, res) => {
+router.post('/change-password', authenticateSession, async (req, res) => {
   const { current_password, new_password } = req.body || {};
 
   if (!current_password || !new_password) {

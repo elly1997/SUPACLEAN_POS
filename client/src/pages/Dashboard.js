@@ -158,6 +158,7 @@ const Dashboard = () => {
       if (errorMsg.includes('ECONNREFUSED') || errorMsg.includes('Network Error')) {
         showToast('Cannot connect to server. Please ensure the server is running.', 'error');
       }
+      setSummary(null); // may belong to the branch that was selected before
       setPendingOrders([]);
       setReadyQueue([]);
       setOrderStats(null);

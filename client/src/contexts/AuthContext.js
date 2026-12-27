@@ -1,5 +1,5 @@
 import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
-import api from '../api/api';
+import api, { PASSWORD_CHANGE_REQUIRED_EVENT } from '../api/api';
 
 const AuthContext = createContext();
 const AUTH_DEBUG = false;
@@ -169,6 +169,13 @@ export const AuthProvider = ({ children }) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionToken]);
+
+  // The server can start requiring a new password mid-session; re-verify so the change form opens.
+  useEffect(() => {
+    const onRequired = () => verifySession();
+    window.addEventListener(PASSWORD_CHANGE_REQUIRED_EVENT, onRequired);
+    return () => window.removeEventListener(PASSWORD_CHANGE_REQUIRED_EVENT, onRequired);
+  }, [verifySession]);
 
   const login = async (username, password) => {
     // Set flag to prevent verifySession from running during login

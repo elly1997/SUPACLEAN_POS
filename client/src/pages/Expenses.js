@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Pencil, ReceiptText, Trash2 } from 'lucide-react';
-import { getExpenses, createExpense, updateExpense, deleteExpense, getExpenseSummary, getActiveBankAccounts, getMyBankBalances, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
+import { getExpenses, createExpense, updateExpense, deleteExpense, getActiveBankAccounts, getMyBankBalances, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import { voidOrRequestExpenseDeletion } from '../utils/expenseDelete';
@@ -39,7 +39,6 @@ const Expenses = () => {
   const { workingDate, isCatchUpMode } = useBusinessDay();
   const canManageCash = hasPermission?.('canManageCash') ?? false;
   const [expenses, setExpenses] = useState([]);
-  const [summary, setSummary] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -173,15 +172,10 @@ const Expenses = () => {
   const loadExpenses = useCallback(async () => {
     const requestId = ++expensesRequestRef.current;
     try {
-      const [expensesRes, summaryRes] = await Promise.all([
-        getExpenses({ start_date: filterDate, end_date: filterDate }),
-        getExpenseSummary({ start_date: filterDate, end_date: filterDate })
-      ]);
+      const expensesRes = await getExpenses({ start_date: filterDate, end_date: filterDate });
       if (requestId !== expensesRequestRef.current) return;
       setExpenses(expensesRes.data || []);
-      setSummary(summaryRes.data || []);
       if (expensesRes.fromCache && expensesRes.syncedAt) setLastSyncedAt(expensesRes.syncedAt);
-      else if (summaryRes.fromCache && summaryRes.syncedAt) setLastSyncedAt(summaryRes.syncedAt);
       else setLastSyncedAt(null);
     } catch (error) {
       if (requestId !== expensesRequestRef.current) return;
@@ -193,7 +187,6 @@ const Expenses = () => {
         showToast('Error loading expenses: ' + errorMsg, 'error');
       }
       setExpenses([]);
-      setSummary([]);
     } finally {
       if (requestId === expensesRequestRef.current) setLoading(false);
     }

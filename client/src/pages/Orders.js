@@ -13,7 +13,6 @@ import useScrollPanel from '../hooks/useScrollPanel';
 import ListViewToggle from '../components/ListViewToggle';
 import AppIcon from '../components/AppIcon';
 import SkeletonList from '../components/SkeletonList';
-import Loader from '../components/Loader';
 import ReceiptDetailPanel from '../components/ReceiptDetailPanel';
 import LoyaltyBadge from '../components/LoyaltyBadge';
 import { exportToPDF, exportToExcel, exportOrdersPackagingExcel } from '../utils/exportUtils';
@@ -249,14 +248,6 @@ const Orders = () => {
     setShowReadyQueue((v) => !v);
   };
 
-  const handleReadyQueueLoadMore = async () => {
-    if (readyQueueLoading) return;
-    const param = showReadyQueue ? { overdue_only: 'true' } : {};
-    const res = await getCollectionQueue(param);
-    setReadyQueueOrders((prev) => [...prev, ...(res.data || [])]);
-    setReadyQueueLoading(true);
-  };
-
   const loadOrders = useCallback(async (append = false, offsetOverride = undefined, filtersOverride = null, filterOverride = null) => {
     const f = filtersOverride ?? debouncedSearchFilters;
     const statusFilter = filterOverride ?? filter;
@@ -352,17 +343,6 @@ const Orders = () => {
           : order
       )
     );
-  };
-
-  const handleStatusUpdate = async (orderId, newStatus) => {
-    try {
-      await updateOrderStatus(orderId, newStatus);
-      applyStatusLocally([orderId], newStatus);
-      showToast(`Order status updated to ${newStatus}`, 'success');
-    } catch (error) {
-      const msg = error.response?.data?.error || error.message;
-      showToast(msg, 'error');
-    }
   };
 
   const handleReceiptStatusUpdate = async (receiptItems, newStatus) => {
@@ -1642,7 +1622,6 @@ ${displayPhone !== 'No phone' ? `Phone: ${displayPhone}\n` : ''}─────�
   const consolidatedOrders = groupOrdersByReceipt(orders);
   const listReceiptNumbers = new Set(consolidatedOrders.map((g) => g.receipt_number));
   const orphanExpandedReceipts = [...expandedReceipts].filter((rn) => !listReceiptNumbers.has(rn));
-  const canManageOrders = hasPermission('canManageOrders');
 
   return (
     <div className="orders-page">

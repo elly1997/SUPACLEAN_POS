@@ -1,8 +1,12 @@
 import axios from 'axios';
 import { addToQueue, getAllPending, removeFromQueue } from '../utils/offlineQueue';
-import { getSyncCache, setSyncCache, isNetworkError, isOffline } from '../utils/syncCache';
+import { getSyncCache, setSyncCache, syncCacheKey, noOfflineCopyError, isNetworkError, isOffline } from '../utils/syncCache';
+import { getBusinessTodayYmd } from '../utils/businessDate';
 
 const API_BASE_URL = process.env.REACT_APP_API_URL || '/api';
+
+/** Fired when the server refuses a request until the user sets a new password. */
+export const PASSWORD_CHANGE_REQUIRED_EVENT = 'supaclean:password-change-required';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -19,9 +23,10 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
-    const branchId = localStorage.getItem('selectedBranchId');
-    if (branchId) {
-      config.headers['X-Branch-Id'] = branchId;
+    // Replayed offline actions carry the branch they were made for; everything else uses the current one.
+    if (config.branchId === undefined) config.branchId = localStorage.getItem('selectedBranchId') || null;
+    if (config.branchId) {
+      config.headers['X-Branch-Id'] = config.branchId;
     }
     return config;
   },
@@ -52,10 +57,14 @@ api.interceptors.response.use(
     if (isNetworkError && isMutation && error.config?.url && !isOrderCreate && !isExpenseCreate && !error.config?.skipOfflineQueue) {
       error.queuedForSync = true;
       try {
-        await addToQueue(method, error.config.url, error.config.data ?? null);
+        await addToQueue(method, error.config.url, error.config.data ?? null, error.config.branchId);
       } catch (e) {
         console.warn('Offline queue add failed', e);
       }
+    }
+
+    if (error.response?.status === 403 && error.response.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
+      window.dispatchEvent(new Event(PASSWORD_CHANGE_REQUIRED_EVENT));
     }
 
     const isTimeout = error.code === 'ECONNABORTED' || (error.message && /timeout|ETIMEDOUT/i.test(error.message));
@@ -103,6 +112,7 @@ export async function syncPendingActions({ onProgress } = {}) {
         method: item.method,
         url: item.url,
         data: item.body ?? undefined,
+        branchId: item.branchId,
         // A timed-out replay must not enqueue a second copy of the same action.
         skipOfflineQueue: true
       });
@@ -136,10 +146,11 @@ export const checkServerConnection = async () => {
 // Customers (offline-first: use cache when offline so loading doesn't hang)
 // options: { limit, offset, light } – light=1 skips balance calc for faster load
 export async function getCustomers(search = '', options = {}) {
+  const cacheKey = syncCacheKey('customers');
   const { limit = 50, offset = 0, light = true } = options;
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('customers');
+      const cached = await getSyncCache(cacheKey);
       if (cached && Array.isArray(cached.data)) {
         let data = cached.data;
         if (String(search).trim()) {
@@ -168,12 +179,12 @@ export async function getCustomers(search = '', options = {}) {
   try {
     const res = await api.get(`/customers?${params.toString()}`);
     const data = res.data || [];
-    if (data.length > 0) await setSyncCache('customers', data);
+    if (data.length > 0) await setSyncCache(cacheKey, data);
     return { ...res, data, hasMore: data.length === limit };
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('customers');
+        const cached = await getSyncCache(cacheKey);
         if (cached && Array.isArray(cached.data)) {
           let data = cached.data;
           if (String(search).trim()) {
@@ -195,6 +206,7 @@ export async function getCustomers(search = '', options = {}) {
 
 /** Fast typeahead for New Order / Collection autocomplete */
 export async function searchCustomers(q, options = {}) {
+  const cacheKey = syncCacheKey('customers');
   const term = String(q || '').trim();
   if (term.length < 2) {
     return { data: [] };
@@ -213,7 +225,7 @@ export async function searchCustomers(q, options = {}) {
 
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('customers');
+      const cached = await getSyncCache(cacheKey);
       if (cached && Array.isArray(cached.data)) {
         const s = term.toLowerCase();
         const data = keepBranchOffline(cached.data)
@@ -254,9 +266,10 @@ export const getSmsStatus = () => api.get('/sms-status');
 
 // Services (offline-first)
 export async function getServices(includeInactive = false) {
+  const cacheKey = syncCacheKey('services');
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('services');
+      const cached = await getSyncCache(cacheKey);
       if (cached && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -265,12 +278,12 @@ export async function getServices(includeInactive = false) {
   }
   try {
     const res = await api.get(`/services?include_inactive=${includeInactive}`);
-    await setSyncCache('services', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('services');
+        const cached = await getSyncCache(cacheKey);
         if (cached && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -283,9 +296,10 @@ export const updateService = (id, data) => api.put(`/services/${id}`, data);
 
 // Items (offline-first)
 export async function getItems(params = {}) {
+  const cacheKey = syncCacheKey('items');
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('items');
+      const cached = await getSyncCache(cacheKey);
       if (cached && Array.isArray(cached.data)) {
         let data = cached.data;
         const cat = params && params.category;
@@ -299,12 +313,12 @@ export async function getItems(params = {}) {
   }
   try {
     const res = await api.get('/items', { params });
-    await setSyncCache('items', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('items');
+        const cached = await getSyncCache(cacheKey);
         if (cached && Array.isArray(cached.data)) {
           let data = cached.data;
           const cat = params && params.category;
@@ -326,7 +340,7 @@ export const deleteBranchItemPrice = (itemId, branchId) => api.delete(`/items/${
 
 // Orders (offline-first)
 export async function getOrders(params = {}) {
-  const key = params.status === 'pending' ? 'orders_pending' : params.status === 'ready' ? 'orders_ready' : 'orders_list';
+  const key = syncCacheKey('orders', params);
   if (isOffline()) {
     try {
       const cached = await getSyncCache(key);
@@ -406,9 +420,10 @@ export const dismissAdminInboxItem = (id) => api.post(`/admin/inbox/${id}/dismis
 export const approveAdminInboxItem = (id, data = {}) => api.post(`/admin/inbox/${id}/approve`, data);
 export const rejectAdminInboxItem = (id, data = {}) => api.post(`/admin/inbox/${id}/reject`, data);
 export async function getCollectionQueue(params = {}) {
+  const cacheKey = syncCacheKey('collection_queue', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('collection_queue');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -417,12 +432,12 @@ export async function getCollectionQueue(params = {}) {
   }
   try {
     const res = await api.get('/orders/collection-queue', { params });
-    await setSyncCache('collection_queue', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('collection_queue');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -458,9 +473,10 @@ export const deleteDeliveryNote = (id) => api.delete(`/delivery-notes/${id}`);
 
 // Bills (offline-first)
 export async function getBills(params = {}) {
+  const cacheKey = syncCacheKey('bills', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('bills');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -469,12 +485,12 @@ export async function getBills(params = {}) {
   }
   try {
     const res = await api.get('/bills', { params });
-    await setSyncCache('bills', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('bills');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -501,9 +517,10 @@ export const quickAddCustomer = (data) => api.post('/customers/quick-add', data)
 
 // Invoices (offline-first)
 export async function getInvoices(params = {}) {
+  const cacheKey = syncCacheKey('invoices', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('invoices');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -512,12 +529,12 @@ export async function getInvoices(params = {}) {
   }
   try {
     const res = await api.get('/invoices', { params });
-    await setSyncCache('invoices', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('invoices');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -525,9 +542,10 @@ export async function getInvoices(params = {}) {
   }
 }
 export async function getInvoicesOverdue() {
+  const cacheKey = syncCacheKey('invoices_overdue', { as_of: getBusinessTodayYmd() });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('invoices_overdue');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -536,12 +554,12 @@ export async function getInvoicesOverdue() {
   }
   try {
     const res = await api.get('/invoices/overdue');
-    await setSyncCache('invoices_overdue', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('invoices_overdue');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -555,9 +573,10 @@ export const getInvoicePayments = (id) => api.get(`/invoices/${id}/payments`);
 
 // Transactions (offline-first)
 export async function getTransactions(params = {}) {
+  const cacheKey = syncCacheKey('transactions', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('transactions');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -566,12 +585,12 @@ export async function getTransactions(params = {}) {
   }
   try {
     const res = await api.get('/transactions', { params });
-    await setSyncCache('transactions', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('transactions');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -579,10 +598,11 @@ export async function getTransactions(params = {}) {
   }
 }
 export async function getDailySummary(date) {
+  const cacheKey = syncCacheKey('daily_summary', { date: date || getBusinessTodayYmd() });
   const emptySummary = { data: { total_income: 0, cash_income: 0, total_transactions: 0, total_expenses: 0, net_income: 0 } };
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('daily_summary');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return emptySummary;
     } catch (e) {
@@ -591,12 +611,12 @@ export async function getDailySummary(date) {
   }
   try {
     const res = await api.get('/transactions/daily-summary', { params: { date } });
-    await setSyncCache('daily_summary', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('daily_summary');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -607,9 +627,10 @@ export const createTransaction = (data) => api.post('/transactions', data);
 
 // Reports (offline-first)
 export async function getSalesReport(startDate, endDate) {
+  const cacheKey = syncCacheKey('reports_sales', { startDate, endDate });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('reports_sales');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -618,12 +639,12 @@ export async function getSalesReport(startDate, endDate) {
   }
   try {
     const res = await api.get('/reports/sales', { params: { start_date: startDate, end_date: endDate } });
-    await setSyncCache('reports_sales', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('reports_sales');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -631,9 +652,10 @@ export async function getSalesReport(startDate, endDate) {
   }
 }
 export async function getServiceReport(startDate, endDate) {
+  const cacheKey = syncCacheKey('reports_services', { startDate, endDate });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('reports_services');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -642,12 +664,12 @@ export async function getServiceReport(startDate, endDate) {
   }
   try {
     const res = await api.get('/reports/services', { params: { start_date: startDate, end_date: endDate } });
-    await setSyncCache('reports_services', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('reports_services');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -655,9 +677,10 @@ export async function getServiceReport(startDate, endDate) {
   }
 }
 export async function getCustomerReport(params = {}) {
+  const cacheKey = syncCacheKey('reports_customers', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('reports_customers');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -666,12 +689,12 @@ export async function getCustomerReport(params = {}) {
   }
   try {
     const res = await api.get('/reports/customers', { params });
-    await setSyncCache('reports_customers', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('reports_customers');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -680,9 +703,10 @@ export async function getCustomerReport(params = {}) {
 }
 export const getMonthlyLoyaltyReport = (month, year) => api.get('/reports/loyalty/monthly', { params: { month, year } });
 export async function getFinancialReport(startDate, endDate, period = 'day') {
+  const cacheKey = syncCacheKey('reports_financial', { startDate, endDate, period });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('reports_financial');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -691,12 +715,12 @@ export async function getFinancialReport(startDate, endDate, period = 'day') {
   }
   try {
     const res = await api.get('/reports/financial', { params: { start_date: startDate, end_date: endDate, period } });
-    await setSyncCache('reports_financial', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('reports_financial');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -705,9 +729,10 @@ export async function getFinancialReport(startDate, endDate, period = 'day') {
 }
 export const getDailyProfitReport = (startDate, endDate) => api.get('/reports/profit/daily', { params: { start_date: startDate, end_date: endDate } });
 export async function getOverviewReport(date) {
+  const cacheKey = syncCacheKey('reports_overview', { date: date || getBusinessTodayYmd() });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('reports_overview');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -716,12 +741,12 @@ export async function getOverviewReport(date) {
   }
   try {
     const res = await api.get('/reports/overview', { params: { date } });
-    await setSyncCache('reports_overview', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('reports_overview');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -730,9 +755,10 @@ export async function getOverviewReport(date) {
 }
 
 export async function getBusinessHealthReport(startDate, endDate) {
+  const cacheKey = syncCacheKey('reports_business_health', { startDate, endDate });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('reports_business_health');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -741,12 +767,12 @@ export async function getBusinessHealthReport(startDate, endDate) {
   }
   try {
     const res = await api.get('/reports/business-health', { params: { start_date: startDate, end_date: endDate } });
-    await setSyncCache('reports_business_health', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('reports_business_health');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -773,9 +799,10 @@ export const getBankingReport = (startDate, endDate) =>
 
 // Settings (offline-first)
 export async function getSettings() {
+  const cacheKey = syncCacheKey('settings');
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('settings');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: {} };
     } catch (e) {
@@ -784,12 +811,12 @@ export async function getSettings() {
   }
   try {
     const res = await api.get('/settings');
-    await setSyncCache('settings', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('settings');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -801,23 +828,21 @@ export const updateSetting = (key, data) => api.put(`/settings/${key}`, data);
 
 // Expenses (offline-first)
 export async function getExpenses(params = {}) {
+  const cacheKey = syncCacheKey('expenses', params);
   if (isOffline()) {
-    try {
-      const cached = await getSyncCache('expenses');
-      if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
-      return { data: [] };
-    } catch (e) {
-      return { data: [] };
-    }
+    const cached = await getSyncCache(cacheKey).catch(() => null);
+    if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
+    // An empty list would read as "nothing recorded".
+    throw noOfflineCopyError();
   }
   try {
     const res = await api.get('/expenses', { params });
-    await setSyncCache('expenses', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('expenses');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -835,9 +860,10 @@ export const deleteExpense = (id, body) =>
 export const getExpenseCategories = () => api.get('/expenses/categories');
 export const createExpenseCategory = (data) => api.post('/expenses/categories', data);
 export async function getExpenseSummary(params = {}) {
+  const cacheKey = syncCacheKey('expenses_summary', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('expenses_summary');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -846,12 +872,12 @@ export async function getExpenseSummary(params = {}) {
   }
   try {
     const res = await api.get('/expenses/summary/by-category', { params });
-    await setSyncCache('expenses_summary', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('expenses_summary');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -874,9 +900,10 @@ export const getPayrollHistory = (params = {}) => api.get('/payroll/history', { 
 
 // Cash Management (offline-first)
 export async function getDailyCashSummary(date) {
+  const cacheKey = syncCacheKey('cash_daily', { date });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('cash_daily');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -885,12 +912,12 @@ export async function getDailyCashSummary(date) {
   }
   try {
     const res = await api.get(`/cash-management/daily/${date}`);
-    await setSyncCache('cash_daily', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('cash_daily');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -898,9 +925,10 @@ export async function getDailyCashSummary(date) {
   }
 }
 export async function getTodayCashSummary() {
+  const cacheKey = syncCacheKey('cash_today', { date: getBusinessTodayYmd() });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('cash_today');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -909,12 +937,12 @@ export async function getTodayCashSummary() {
   }
   try {
     const res = await api.get('/cash-management/today');
-    await setSyncCache('cash_today', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('cash_today');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -942,9 +970,10 @@ export const getUnreconciledClosings = (params = {}) => api.get('/cash-managemen
 export const getWorkableBusinessDays = (params = {}) =>
   api.get('/cash-management/workable-days', { params });
 export async function getCashSummaryRange(startDate, endDate) {
+  const cacheKey = syncCacheKey('cash_range', { startDate, endDate });
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('cash_range');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -953,12 +982,12 @@ export async function getCashSummaryRange(startDate, endDate) {
   }
   try {
     const res = await api.get('/cash-management/range', { params: { start_date: startDate, end_date: endDate } });
-    await setSyncCache('cash_range', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('cash_range');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -968,23 +997,21 @@ export async function getCashSummaryRange(startDate, endDate) {
 
 // Bank Deposits (offline-first)
 export async function getBankDeposits(params = {}) {
+  const cacheKey = syncCacheKey('bank_deposits', params);
   if (isOffline()) {
-    try {
-      const cached = await getSyncCache('bank_deposits');
-      if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
-      return { data: [] };
-    } catch (e) {
-      return { data: [] };
-    }
+    const cached = await getSyncCache(cacheKey).catch(() => null);
+    if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
+    // An empty list would read as "nothing recorded".
+    throw noOfflineCopyError();
   }
   try {
     const res = await api.get('/bank-deposits', { params });
-    await setSyncCache('bank_deposits', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('bank_deposits');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -1015,9 +1042,10 @@ export const updateBankDeposit = (id, data) => api.put(`/bank-deposits/${id}`, d
 /** Admins delete immediately; other roles send a request ({ reason }) for admin approval (HTTP 202). */
 export const deleteBankDeposit = (id, data = {}) => api.delete(`/bank-deposits/${id}`, { data });
 export async function getBankDepositTotal(params = {}) {
+  const cacheKey = syncCacheKey('bank_deposits_total', params);
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('bank_deposits_total');
+      const cached = await getSyncCache(cacheKey);
       if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: null };
     } catch (e) {
@@ -1026,12 +1054,12 @@ export async function getBankDepositTotal(params = {}) {
   }
   try {
     const res = await api.get('/bank-deposits/summary/total', { params });
-    await setSyncCache('bank_deposits_total', res.data);
+    await setSyncCache(cacheKey, res.data);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('bank_deposits_total');
+        const cached = await getSyncCache(cacheKey);
         if (cached != null && cached.data != null) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }
@@ -1076,9 +1104,10 @@ export const changePassword = (current_password, new_password) =>
 // Branches
 // Branches (offline-first)
 export async function getBranches() {
+  const cacheKey = syncCacheKey('branches');
   if (isOffline()) {
     try {
-      const cached = await getSyncCache('branches');
+      const cached = await getSyncCache(cacheKey);
       if (cached && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       return { data: [] };
     } catch (e) {
@@ -1087,12 +1116,12 @@ export async function getBranches() {
   }
   try {
     const res = await api.get('/branches');
-    await setSyncCache('branches', res.data || []);
+    await setSyncCache(cacheKey, res.data || []);
     return res;
   } catch (err) {
     if (isNetworkError(err)) {
       try {
-        const cached = await getSyncCache('branches');
+        const cached = await getSyncCache(cacheKey);
         if (cached && Array.isArray(cached.data)) return { data: cached.data, fromCache: true, syncedAt: cached.syncedAt };
       } catch (e) {}
     }

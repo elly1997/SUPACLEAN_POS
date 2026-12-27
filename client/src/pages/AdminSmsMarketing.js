@@ -49,8 +49,6 @@ const AdminSmsMarketing = () => {
   const [branches, setBranches] = useState([]);
   const [branchId, setBranchId] = useState(''); // '' = all branches
 
-  const audienceAll = audienceMode === 'all';
-
   const activeTemplates = useMemo(
     () => (templates || []).filter(isTemplateActive),
     [templates]

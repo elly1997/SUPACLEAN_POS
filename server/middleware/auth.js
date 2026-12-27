@@ -18,6 +18,10 @@ function applySession(req, sessionUser, sessionBranch) {
   }
 }
 
+function isTruthyFlag(v) {
+  return v === true || v === 1 || v === '1' || v === 't' || v === 'true';
+}
+
 function sessionFromRow(session) {
   const resolvedBranchId =
     session.user_branch_id != null ? session.user_branch_id : session.branch_id;
@@ -26,7 +30,8 @@ function sessionFromRow(session) {
     username: session.username,
     fullName: session.full_name,
     role: session.role,
-    branchId: resolvedBranchId != null ? resolvedBranchId : null
+    branchId: resolvedBranchId != null ? resolvedBranchId : null,
+    mustChangePassword: isTruthyFlag(session.must_change_password)
   };
   const branch = resolvedBranchId != null
     ? {
@@ -39,8 +44,21 @@ function sessionFromRow(session) {
   return { user, branch };
 }
 
-// Authentication middleware
+// Authentication middleware. Refuses everything until a required password change is done.
 function authenticate(req, res, next) {
+  authenticateSession(req, res, () => {
+    if (req.user.mustChangePassword) {
+      return res.status(403).json({
+        error: 'You must set a new password before continuing.',
+        code: 'PASSWORD_CHANGE_REQUIRED'
+      });
+    }
+    next();
+  });
+}
+
+// Valid session only: for the change-password route, which has to work while a change is required.
+function authenticateSession(req, res, next) {
   const sessionToken = req.headers.authorization?.replace('Bearer ', '');
 
   if (!sessionToken) {
@@ -58,7 +76,7 @@ function authenticate(req, res, next) {
   (async () => {
     try {
       const session = await db.get(
-        `SELECT us.*, u.username, u.full_name, u.role, u.branch_id AS user_branch_id, u.is_active,
+        `SELECT us.*, u.username, u.full_name, u.role, u.branch_id AS user_branch_id, u.is_active, u.must_change_password,
                 b.id AS branch_table_id, b.name AS branch_name, b.code AS branch_code, b.branch_type AS branch_branch_type
          FROM user_sessions us
          JOIN users u ON us.user_id = u.id
@@ -207,6 +225,7 @@ function requireReceiptAccess() {
 
 module.exports = {
   authenticate,
+  authenticateSession,
   requireRole,
   requireBranchAccess,
   requireCleaningAccess,

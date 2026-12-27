@@ -16,7 +16,6 @@ import { useAuth } from '../contexts/AuthContext';
 import { useListViewPreference } from '../hooks/useListViewPreference';
 import ListViewToggle from '../components/ListViewToggle';
 import SkeletonList from '../components/SkeletonList';
-import Loader from '../components/Loader';
 import AppIcon from '../components/AppIcon';
 import LoyaltyBadge from '../components/LoyaltyBadge';
 import { exportToPDF, exportToExcel } from '../utils/exportUtils';
@@ -69,7 +68,6 @@ const Customers = () => {
   });
   const [editingTags, setEditingTags] = useState(null);
   const [tagInput, setTagInput] = useState('');
-  const [availableTags, setAvailableTags] = useState([]);
   const [sendingReminder, setSendingReminder] = useState(null);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [hasMore, setHasMore] = useState(false);
@@ -172,10 +170,6 @@ const Customers = () => {
   const parseTags = (tagsString) => {
     if (!tagsString) return [];
     return tagsString.split(',').map(t => t.trim()).filter(t => t);
-  };
-
-  const formatTags = (tagsArray) => {
-    return Array.isArray(tagsArray) ? tagsArray.join(', ') : (tagsArray || '');
   };
 
   const renderBalanceCell = (customer) => {
