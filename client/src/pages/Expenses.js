@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Pencil, ReceiptText, Trash2 } from 'lucide-react';
 import { getExpenses, createExpense, updateExpense, deleteExpense, getExpenseSummary, getActiveBankAccounts, getMyBankBalances, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
 import { useToast } from '../hooks/useToast';
@@ -98,10 +98,6 @@ const Expenses = () => {
   }, [customCategoryRows, formData.category]);
 
   useEffect(() => {
-    loadExpenses();
-  }, [filterDate]);
-
-  useEffect(() => {
     const type =
       formData.payment_source === 'mpesa'
         ? 'mpesa'
@@ -172,18 +168,23 @@ const Expenses = () => {
     }
   };
 
-  const loadExpenses = async () => {
+  // Latest request wins: a slow reply for a previous branch/day must not overwrite the current list.
+  const expensesRequestRef = useRef(0);
+  const loadExpenses = useCallback(async () => {
+    const requestId = ++expensesRequestRef.current;
     try {
       const [expensesRes, summaryRes] = await Promise.all([
         getExpenses({ start_date: filterDate, end_date: filterDate }),
         getExpenseSummary({ start_date: filterDate, end_date: filterDate })
       ]);
+      if (requestId !== expensesRequestRef.current) return;
       setExpenses(expensesRes.data || []);
       setSummary(summaryRes.data || []);
       if (expensesRes.fromCache && expensesRes.syncedAt) setLastSyncedAt(expensesRes.syncedAt);
       else if (summaryRes.fromCache && summaryRes.syncedAt) setLastSyncedAt(summaryRes.syncedAt);
       else setLastSyncedAt(null);
     } catch (error) {
+      if (requestId !== expensesRequestRef.current) return;
       console.error('Error loading expenses:', error);
       const errorMsg = error.response?.data?.error || error.message || 'Network Error';
       if (errorMsg.includes('ECONNREFUSED') || errorMsg.includes('Network Error')) {
@@ -194,9 +195,14 @@ const Expenses = () => {
       setExpenses([]);
       setSummary([]);
     } finally {
-      setLoading(false);
+      if (requestId === expensesRequestRef.current) setLoading(false);
     }
-  };
+  }, [filterDate, showToast]);
+
+  // Requests carry the selected branch in a header, so reload when it changes.
+  useEffect(() => {
+    loadExpenses();
+  }, [loadExpenses, selectedBranchId]);
 
   const handleSaveDailyClosing = async () => {
     if (!canManageCash) return;

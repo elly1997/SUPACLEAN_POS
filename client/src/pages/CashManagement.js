@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   CalendarDays, Check, Landmark, LoaderCircle, Printer,
   RefreshCw, Save, Send,
@@ -97,9 +97,10 @@ const CashManagement = () => {
     return Number.isFinite(n) ? n : 0;
   };
 
-  useEffect(() => {
-    loadData();
-  }, [selectedBranchId, activeDate]);
+  // Latest request per loader: a slow reply for a previous branch/day must not overwrite the current one.
+  const dataRequestRef = useRef(0);
+  const expensesRequestRef = useRef(0);
+  const unreconciledRequestRef = useRef(0);
 
   useEffect(() => {
     // Deposits go to bank accounts only (branch M-Pesa is not a deposit target here)
@@ -124,7 +125,8 @@ const CashManagement = () => {
     setOpeningCashInput(String(declared));
   }, [summary?.opening_cash_declared, summary?.opening_balance, summary]);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
+    const requestId = ++dataRequestRef.current;
     setErrorMessage(null);
     setLoading(true);
     try {
@@ -133,6 +135,7 @@ const CashManagement = () => {
         day === getBusinessTodayYmd() ? getTodayCashSummary() : getDailyCashSummary(day),
         getBankDeposits({ start_date: day, end_date: day })
       ]);
+      if (requestId !== dataRequestRef.current) return;
       setSummary(summaryRes.data);
       setBankDeposits(depositsRes.data || []);
       setErrorMessage(null);
@@ -140,6 +143,7 @@ const CashManagement = () => {
       else if (depositsRes.fromCache && depositsRes.syncedAt) setLastSyncedAt(depositsRes.syncedAt);
       else setLastSyncedAt(null);
     } catch (error) {
+      if (requestId !== dataRequestRef.current) return;
       console.error('Error loading cash summary:', error);
       const errorMsg = error.response?.data?.error || error.message || 'Network Error';
       if (errorMsg.includes('Select a branch') && !isAllBranches) {
@@ -155,30 +159,41 @@ const CashManagement = () => {
       setSummary(null);
       setBankDeposits([]);
     } finally {
-      setLoading(false);
+      if (requestId === dataRequestRef.current) setLoading(false);
     }
-  };
+  }, [activeDate, isAllBranches, showToast]);
 
-  const loadTodayExpenses = async () => {
+  // Requests carry the selected branch in a header, so reload when it changes.
+  useEffect(() => {
+    loadData();
+  }, [loadData, selectedBranchId]);
+
+  const loadTodayExpenses = useCallback(async () => {
+    const requestId = ++expensesRequestRef.current;
     setExpensesLoading(true);
     try {
       const day = activeDate || getBusinessTodayYmd();
       const res = await getExpenses({ start_date: day, end_date: day, limit: 100 });
+      if (requestId !== expensesRequestRef.current) return;
       setTodayExpenses(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
+      if (requestId !== expensesRequestRef.current) return;
       console.error('Error loading today expenses:', err);
       setTodayExpenses([]);
     } finally {
-      setExpensesLoading(false);
+      if (requestId === expensesRequestRef.current) setExpensesLoading(false);
     }
-  };
+  }, [activeDate]);
 
-  const loadUnreconciledClosings = async () => {
+  const loadUnreconciledClosings = useCallback(async () => {
+    const requestId = ++unreconciledRequestRef.current;
     setUnreconciledLoading(true);
     try {
       const res = await getUnreconciledClosings({ limit: 120 });
+      if (requestId !== unreconciledRequestRef.current) return;
       setUnreconciledClosings(Array.isArray(res.data) ? res.data : []);
     } catch (error) {
+      if (requestId !== unreconciledRequestRef.current) return;
       console.error('Error loading unreconciled closings:', error);
       setUnreconciledClosings([]);
       const errorMsg = error.response?.data?.error || error.message || 'Failed to load unreconciled closings';
@@ -186,21 +201,19 @@ const CashManagement = () => {
         showToast('Error loading unreconciled closings: ' + errorMsg, 'error');
       }
     } finally {
-      setUnreconciledLoading(false);
+      if (requestId === unreconciledRequestRef.current) setUnreconciledLoading(false);
     }
-  };
-
+  }, [showToast]);
 
   useEffect(() => {
     loadUnreconciledClosings();
-  }, [selectedBranchId]);
-
+  }, [loadUnreconciledClosings, selectedBranchId]);
 
   useEffect(() => {
     if (closeStep === 3 && canManageExpenses) {
       loadTodayExpenses();
     }
-  }, [closeStep, activeDate, canManageExpenses]);
+  }, [closeStep, canManageExpenses, loadTodayExpenses, selectedBranchId]);
 
   const rowDateKey = (row) => (row?.date != null ? String(row.date).slice(0, 10) : '');
 

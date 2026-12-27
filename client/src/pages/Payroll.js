@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   createPayrollEmployee,
@@ -280,7 +280,7 @@ const Payroll = () => {
     };
   };
 
-  const load = async () => {
+  const load = useCallback(async () => {
     if (!payrollFeatureEnabled || (!canManagePayroll && !canRecordAdvances)) return;
     setLoading(true);
     try {
@@ -310,7 +310,7 @@ const Payroll = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [monthKey, canManagePayroll, canRecordAdvances, payrollFeatureEnabled, showToast]);
 
   useEffect(() => {
     if (isAdmin) {
@@ -339,7 +339,7 @@ const Payroll = () => {
 
   useEffect(() => {
     load();
-  }, [monthKey, canManagePayroll, canRecordAdvances, payrollFeatureEnabled]);
+  }, [load]);
 
   const employeeOptions = useMemo(() => employees.map((e) => ({ id: e.id, name: e.full_name })), [employees]);
   const filteredEmployees = useMemo(() => {

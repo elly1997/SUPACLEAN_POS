@@ -634,10 +634,11 @@ const NewOrder = () => {
     }
   }, [showNewCustomer]);
 
-  // Focus customer search on initial mount so cashier can type immediately
+  // Focus customer search on initial mount so cashier can type immediately.
+  // The search input only exists while the new-customer form is closed, so the ref check is enough.
   useEffect(() => {
     const t = setTimeout(() => {
-      if (searchInputRef.current && !showNewCustomer) searchInputRef.current.focus();
+      if (searchInputRef.current) searchInputRef.current.focus();
     }, 100);
     return () => clearTimeout(t);
   }, []);
@@ -1381,7 +1382,8 @@ Phone: ${customer.phone}
         return i ? { type: 'item', data: i } : null;
       })
       .filter(Boolean);
-  }, [services, items, orderItems.length]); // re-read when cart changes so Recent updates after add
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-read storage when the cart changes so Recent updates after add
+  }, [services, items, orderItems.length]);
 
   return (
     <div className="new-order-modern">

@@ -77,7 +77,7 @@ const PriceList = () => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [isAdmin, selectedCategory]);
+  }, [isAdmin, selectedCategory, showToast]);
 
   const loadItems = useCallback(async () => {
     try {
