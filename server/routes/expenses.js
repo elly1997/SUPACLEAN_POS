@@ -112,6 +112,35 @@ function isSalaryAdvanceCategory(category) {
   return String(category || '').trim().toLowerCase() === 'salary advance';
 }
 
+/**
+ * A salary advance is one payment per employee, amount and day. The old check only
+ * looked back 20 minutes and only counted a row once the payroll link existed, so a
+ * failed link (inactive employee) let every retry add another full copy.
+ */
+function duplicateExpenseSql(salaryAdvance) {
+  const windowSql = salaryAdvance
+    ? ''
+    : `AND e.created_at >= CURRENT_TIMESTAMP - INTERVAL '20 minutes'`;
+  const employeeSql = salaryAdvance
+    ? 'AND (sa.employee_id = $8::int OR sa.id IS NULL)'
+    : '';
+  return `SELECT e.id
+    FROM expenses e
+    LEFT JOIN salary_advances sa ON sa.source_expense_id = e.id
+    WHERE e.branch_id = $1
+      AND left(e.date::text, 10) = left($2::text, 10)
+      AND lower(e.category) = lower($3::text)
+      AND e.amount = $4::numeric
+      AND e.payment_source = $5
+      AND COALESCE(e.description, '') = COALESCE($6, '')
+      AND COALESCE(e.receipt_number, '') = COALESCE($7, '')
+      AND COALESCE(e.is_voided, FALSE) = FALSE
+      ${windowSql}
+      ${employeeSql}
+    ORDER BY e.id DESC
+    LIMIT 1`;
+}
+
 async function upsertLinkedSalaryAdvance({ expenseId, employeeId, date, amount, notes, req }, conn = db) {
   if (!expenseId) return;
   const existing = await conn.get('SELECT id FROM salary_advances WHERE source_expense_id = $1', [expenseId]);
@@ -180,6 +209,19 @@ function normalizeCustomCategoryName(name) {
     .slice(0, 120);
 }
 
+/** A new category name, or the reason it cannot be added. */
+function customCategoryError(name) {
+  const clean = normalizeCustomCategoryName(name);
+  if (!clean) return { error: 'Category name is required.' };
+  if (BUILTIN_EXPENSE_CATEGORIES.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+    return { error: 'This name matches a built-in category. Use the list as-is.' };
+  }
+  if (RESERVED_EXPENSE_CATEGORY_NAMES.has(clean.toLowerCase())) {
+    return { error: 'This name is reserved. Record bank deposits under Cash Management → Bank deposits.' };
+  }
+  return { name: clean };
+}
+
 router.use(authenticate, requireBranchFeature('expenses'));
 
 // Custom + built-in category list for the expense form (register before /:id)
@@ -205,10 +247,9 @@ router.get('/categories', requireBranchAccess(), requirePermission('canManageExp
 });
 
 router.post('/categories', requireBranchAccess(), requirePermission('canManageExpenses'), async (req, res) => {
-  const name = normalizeCustomCategoryName(req.body?.name);
-  if (!name) {
-    return res.status(400).json({ error: 'Category name is required.' });
-  }
+  const checked = customCategoryError(req.body?.name);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const name = checked.name;
   const branchId = getEffectiveBranchId(req) ?? req.user?.branchId ?? null;
   if (!branchId) {
     return res.status(400).json({
@@ -216,14 +257,6 @@ router.post('/categories', requireBranchAccess(), requirePermission('canManageEx
         req.user?.role === 'admin'
           ? 'Select a branch in the header to add a category.'
           : 'Your account has no branch assigned; contact an administrator.'
-    });
-  }
-  if (BUILTIN_EXPENSE_CATEGORIES.some((c) => c.toLowerCase() === name.toLowerCase())) {
-    return res.status(400).json({ error: 'This name matches a built-in category. Use the list as-is.' });
-  }
-  if (RESERVED_EXPENSE_CATEGORY_NAMES.has(name.toLowerCase())) {
-    return res.status(400).json({
-      error: 'This name is reserved. Record bank deposits under Cash Management → Bank deposits.'
     });
   }
   try {
@@ -459,6 +492,17 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
     }
 
     const salaryAdvance = isSalaryAdvanceCategory(category);
+    if (salaryAdvance) {
+      const employee = await db.get(
+        'SELECT id FROM employees WHERE id = $1 AND is_active = TRUE',
+        [Number(employee_id)]
+      );
+      if (!employee) {
+        return res.status(400).json({
+          error: 'That employee is not active. Activate them under Payroll, then record the advance again. Nothing was saved.',
+        });
+      }
+    }
     const duplicateParams = [
       branchId,
       expenseDate,
@@ -468,34 +512,8 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
       description || null,
       receipt_number || null,
     ];
-    let employeeSql = '';
-    if (salaryAdvance) {
-      employeeSql = 'AND sa.employee_id = $8::int';
-      duplicateParams.push(Number(employee_id));
-    }
-    let duplicate = null;
-    try {
-      duplicate = await db.get(
-        `SELECT e.id
-         FROM expenses e
-         LEFT JOIN salary_advances sa ON sa.source_expense_id = e.id
-         WHERE e.branch_id = $1
-           AND left(e.date::text, 10) = left($2::text, 10)
-           AND lower(e.category) = lower($3::text)
-           AND e.amount = $4::numeric
-           AND e.payment_source = $5
-           AND COALESCE(e.description, '') = COALESCE($6, '')
-           AND COALESCE(e.receipt_number, '') = COALESCE($7, '')
-           AND COALESCE(e.is_voided, FALSE) = FALSE
-           AND e.created_at >= CURRENT_TIMESTAMP - INTERVAL '20 minutes'
-           ${employeeSql}
-         ORDER BY e.id DESC
-         LIMIT 1`,
-        duplicateParams
-      );
-    } catch (dupErr) {
-      console.error('[expenses] duplicate check skipped:', dupErr.message);
-    }
+    if (salaryAdvance) duplicateParams.push(Number(employee_id));
+    const duplicate = await db.get(duplicateExpenseSql(salaryAdvance), duplicateParams);
     if (duplicate?.id) {
       const existing = await db.get(
         `SELECT e.*, b.name as bank_account_name, d.bank_name as deposit_bank_name,
@@ -541,32 +559,59 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
         onlyBranchId: req.user?.role === 'admin' ? null : branchId,
       });
       return { lastID: payment.expense_id };
-    }) : await db.run(
-      `INSERT INTO expenses (date, category, amount, payment_source, description, receipt_number, created_by, branch_id, bank_account_id, deposit_reference_number, bank_deposit_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-      [
-        expenseDate,
-        category,
-        amount,
-        payment_source,
-        description || null,
-        receipt_number || null,
-        created_by || req.user?.fullName || req.user?.username || null,
-        branchId,
-        resolvedBankAccountId,
-        deposit_reference_number || null,
-        bankDepositId
-      ]
-    );
-    if (isSalaryAdvanceCategory(category)) {
-      await upsertLinkedSalaryAdvance({
-        expenseId: result.lastID,
-        employeeId: employee_id,
-        date: expenseDate,
-        amount,
-        notes: description,
-        req
-      });
+    }) : await db.withTransaction(async (tx) => {
+      // Identical saves wait their turn, then see the row the previous one just wrote.
+      await tx.run('SELECT pg_advisory_xact_lock(hashtext($1), 0)', [
+        `expense:${branchId}:${expenseDate}:${String(category).trim().toLowerCase()}:${amount}:${payment_source}:${employee_id || ''}:${description || ''}`,
+      ]);
+      const again = await tx.get(duplicateExpenseSql(salaryAdvance), duplicateParams);
+      if (again?.id) return { duplicateId: again.id };
+      const inserted = await tx.run(
+        `INSERT INTO expenses (date, category, amount, payment_source, description, receipt_number, created_by, branch_id, bank_account_id, deposit_reference_number, bank_deposit_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+        [
+          expenseDate,
+          category,
+          amount,
+          payment_source,
+          description || null,
+          receipt_number || null,
+          created_by || req.user?.fullName || req.user?.username || null,
+          branchId,
+          resolvedBankAccountId,
+          deposit_reference_number || null,
+          bankDepositId
+        ]
+      );
+      if (salaryAdvance) {
+        await upsertLinkedSalaryAdvance({
+          expenseId: inserted.lastID,
+          employeeId: employee_id,
+          date: expenseDate,
+          amount,
+          notes: description,
+          req
+        }, tx);
+      }
+      return inserted;
+    });
+    if (result.duplicateId) {
+      const existing = await db.get(
+        `SELECT e.*, b.name as bank_account_name, d.bank_name as deposit_bank_name,
+            sa.employee_id as salary_advance_employee_id, emp.full_name as salary_advance_employee_name
+         FROM expenses e
+         LEFT JOIN bank_accounts b ON e.bank_account_id = b.id
+         LEFT JOIN bank_deposits d ON e.bank_deposit_id = d.id
+         LEFT JOIN salary_advances sa ON sa.source_expense_id = e.id
+         LEFT JOIN employees emp ON emp.id = sa.employee_id
+         WHERE e.id = $1`,
+        [result.duplicateId]
+      );
+      const payload = { ...existing, duplicate_suppressed: true };
+      if (idempotencyKey) {
+        await storeIdempotencyResponse(IDEMPOTENCY_ROUTE_EXPENSE_CREATE, idempotencyKey, 200, payload);
+      }
+      return res.status(200).json(payload);
     }
     
     const expense = await db.get(
@@ -703,6 +748,17 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
 
     if (isSalaryAdvanceCategory(category) && !employee_id) {
       return res.status(400).json({ error: 'employee_id is required when category is Salary Advance' });
+    }
+    if (isSalaryAdvanceCategory(category)) {
+      const employee = await db.get(
+        'SELECT id FROM employees WHERE id = $1 AND is_active = TRUE',
+        [Number(employee_id)]
+      );
+      if (!employee) {
+        return res.status(400).json({
+          error: 'That employee is not active. Activate them under Payroll, then record the advance again. Nothing was saved.',
+        });
+      }
     }
 
     let resolvedBankAccountId =
@@ -927,3 +983,4 @@ router.delete('/:id', requireBranchAccess(), requirePermission('canManageExpense
 module.exports = router;
 module.exports.voidExpenseCore = voidExpenseCore;
 module.exports.BUILTIN_EXPENSE_CATEGORIES = BUILTIN_EXPENSE_CATEGORIES;
+module.exports.customCategoryError = customCategoryError;

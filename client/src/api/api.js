@@ -1039,6 +1039,7 @@ export const getBankingStatement = (params) => api.get('/bank-accounts/statement
 /** Expenses paid from a bank account (admin): the latest payments, and the categories to choose from. */
 export const getBankExpenses = () => api.get('/bank-accounts/expenses');
 export const payBankExpense = (data) => api.post('/bank-accounts/expenses', data, { skipOfflineQueue: true });
+export const createBankExpenseCategory = (data) => api.post('/bank-accounts/expense-categories', data, { skipOfflineQueue: true });
 export const transferBankAccount = (data) => api.post('/bank-accounts/transfer', data);
 export const withdrawBankAccount = (data) => api.post('/bank-accounts/withdraw', data);
 export const creditBankAccount = (data) => api.post('/bank-accounts/credit', data);

@@ -81,6 +81,7 @@ const Expenses = () => {
   const [newCategoryName, setNewCategoryName] = useState('');
   const [savingCategory, setSavingCategory] = useState(false);
   const [savingExpense, setSavingExpense] = useState(false);
+  const savingExpenseRef = useRef(false);
   const [acknowledgeReconciledDay, setAcknowledgeReconciledDay] = useState(false);
   const tableScrollHandlers = useHorizontalScrollRegion();
 
@@ -237,7 +238,8 @@ const Expenses = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (savingExpense) return;
+    if (savingExpenseRef.current) return;
+    savingExpenseRef.current = true;
     if (
       formData.payment_source === 'mpesa' &&
       formData.category !== 'Bank Deposit' &&
@@ -248,6 +250,7 @@ const Expenses = () => {
         'No M-Pesa account is assigned to this branch. Ask an admin to assign one under Banking.',
         'error'
       );
+      savingExpenseRef.current = false;
       return;
     }
     if (
@@ -257,6 +260,7 @@ const Expenses = () => {
       !formData.bank_account_id
     ) {
       showToast('Select the M-Pesa wallet this expense was paid from', 'error');
+      savingExpenseRef.current = false;
       return;
     }
     setSavingExpense(true);
@@ -308,6 +312,7 @@ const Expenses = () => {
     } catch (error) {
       showToast('Error saving expense: ' + (error.response?.data?.error || error.message), 'error');
     } finally {
+      savingExpenseRef.current = false;
       setSavingExpense(false);
     }
   };

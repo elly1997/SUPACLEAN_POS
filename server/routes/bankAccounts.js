@@ -18,7 +18,7 @@ const {
 } = require('../utils/bankingLedger');
 const { toSqlDateString, getBusinessTodayYmd, assertNotFutureBusinessDate } = require('../utils/businessDate');
 const { auditExpense, isPayrollPayment, payFromBank } = require('../utils/bankPayments');
-const { BUILTIN_EXPENSE_CATEGORIES } = require('./expenses');
+const { BUILTIN_EXPENSE_CATEGORIES, customCategoryError } = require('./expenses');
 // postLedgerEntry + ENTRY_TYPES used by /credit
 
 function normalizeAccountType(value) {
@@ -233,6 +233,41 @@ router.post('/expenses', authenticate, requireRole('admin'), async (req, res) =>
     return res.status(payment.duplicate_suppressed ? 200 : 201).json(payment);
   } catch (err) {
     return res.status(err.status || 500).json({ error: err.message, code: err.status ? err.code : undefined });
+  }
+});
+
+/** Add a category to the bank-payment list. Whole company stores it for every branch. */
+router.post('/expense-categories', authenticate, requireRole('admin'), async (req, res) => {
+  const checked = customCategoryError(req.body?.name);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const name = checked.name;
+  const rawBranch = req.body?.branch_id;
+  const oneBranch = rawBranch != null && rawBranch !== '' && rawBranch !== 'company';
+  try {
+    let branchIds;
+    if (!oneBranch) {
+      const rows = await db.all('SELECT id FROM branches ORDER BY id', []);
+      branchIds = (rows || []).map((row) => row.id);
+    } else {
+      const branchId = Number(rawBranch);
+      if (!Number.isInteger(branchId) || !(await db.get('SELECT id FROM branches WHERE id = ?', [branchId]))) {
+        return res.status(400).json({ error: 'That branch does not exist.' });
+      }
+      branchIds = [branchId];
+    }
+    if (!branchIds.length) return res.status(400).json({ error: 'Add a branch before adding a category.' });
+    let created = 0;
+    for (const id of branchIds) {
+      try {
+        await db.run('INSERT INTO expense_categories (name, branch_id) VALUES (?, ?)', [name, id]);
+        created += 1;
+      } catch (err) {
+        if (err.code !== '23505') throw err;
+      }
+    }
+    return res.status(created ? 201 : 200).json({ name, created, already: created === 0 });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 

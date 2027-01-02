@@ -146,6 +146,16 @@ test('a payment before the opening balance date leaves the balance alone', async
   assert.equal(state.ledger.length, 0);
 });
 
+test('a new bank category is added, and a built-in name is refused', async () => {
+  const created = await request('POST', '/bank-accounts/expense-categories', { name: '  Internet  ', branch_id: 1 });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.name, 'Internet');
+  assert.equal((await request('POST', '/bank-accounts/expense-categories', { name: 'Rent', branch_id: 1 })).status, 400);
+  assert.equal((await request('POST', '/bank-accounts/expense-categories', { name: '   ' })).status, 400);
+  state.user = manager;
+  assert.equal((await request('POST', '/bank-accounts/expense-categories', { name: 'Security', branch_id: 1 })).status, 403);
+});
+
 test('Banking refuses bad payments', async () => {
   for (const bad of [{ account_id: 2 }, { account_id: null }, { amount: 0 }, { date: '2999-01-01' }, { category: 'Salary Advance' }, { category: 'Salaries' }]) {
     assert.equal((await request('POST', '/bank-accounts/expenses', { ...rent, ...bad })).status, 400, JSON.stringify(bad));

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { deleteExpense, getBankExpenses, payBankExpense } from '../api/api';
+import { createBankExpenseCategory, deleteExpense, getBankExpenses, payBankExpense } from '../api/api';
 import { Button } from '../components/ui';
 import { getBusinessTodayYmd } from '../utils/businessDate';
 import { sendBankPayment } from '../utils/bankPayment';
@@ -16,6 +16,9 @@ export default function BankExpenses({ accounts, branches, onChanged, showToast 
   const [data, setData] = useState({ payments: [], categories: [] });
   const [status, setStatus] = useState('loading');
   const [busy, setBusy] = useState(false);
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategory, setNewCategory] = useState('');
+  const [savingCategory, setSavingCategory] = useState(false);
 
   const load = useCallback(() => getBankExpenses()
     .then((res) => {
@@ -35,6 +38,53 @@ export default function BankExpenses({ accounts, branches, onChanged, showToast 
   const refresh = () => {
     load();
     onChanged();
+  };
+
+  const addCategory = async () => {
+    const raw = newCategory.trim().replace(/\s+/g, ' ');
+    if (!raw) {
+      showToast('Enter a category name', 'warning');
+      return;
+    }
+    const existing = data.categories.find((c) => c.toLowerCase() === raw.toLowerCase());
+    if (existing) {
+      setForm((f) => ({ ...f, category: existing }));
+      setNewCategory('');
+      setAddingCategory(false);
+      showToast('That category is already on the list.', 'info');
+      return;
+    }
+    const forBranch = form.branch_id && form.branch_id !== COMPANY;
+    setSavingCategory(true);
+    try {
+      const res = await createBankExpenseCategory({
+        name: raw,
+        branch_id: forBranch ? Number(form.branch_id) : null,
+      });
+      const name = res.data?.name || raw;
+      setData((d) => ({
+        ...d,
+        categories: d.categories.some((c) => c.toLowerCase() === name.toLowerCase())
+          ? d.categories
+          : [...d.categories, name].sort((a, b) => a.localeCompare(b)),
+      }));
+      setForm((f) => ({ ...f, category: name }));
+      setNewCategory('');
+      setAddingCategory(false);
+      const branchName = branches.find((b) => String(b.id) === String(form.branch_id))?.name;
+      showToast(
+        res.data?.already
+          ? 'That category is already on the list.'
+          : forBranch
+            ? `Category added for ${branchName || 'that branch'}.`
+            : 'Category added for every branch.',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.response?.data?.error || err.message || 'The category could not be added', 'error');
+    } finally {
+      setSavingCategory(false);
+    }
   };
 
   const submit = async (e) => {
@@ -97,10 +147,59 @@ export default function BankExpenses({ accounts, branches, onChanged, showToast 
           </div>
           <div className="form-group">
             <label htmlFor="pay-category">Category *</label>
-            <select id="pay-category" value={form.category} onChange={set('category')} required>
+            <select
+              id="pay-category"
+              value={form.category}
+              onChange={(e) => {
+                if (e.target.value === '__new__') {
+                  setAddingCategory(true);
+                  return;
+                }
+                set('category')(e);
+              }}
+              required
+            >
               <option value="">Select…</option>
               {data.categories.map((c) => <option key={c} value={c}>{c}</option>)}
+              <option value="__new__">+ Add a category…</option>
             </select>
+            <div className="banking-add-category">
+              {!addingCategory ? (
+                <button type="button" className="banking-add-category-toggle" onClick={() => setAddingCategory(true)}>
+                  + Add category
+                </button>
+              ) : (
+                <div className="banking-add-category-row">
+                  <input
+                    type="text"
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCategory();
+                      }
+                    }}
+                    placeholder="New category name"
+                    maxLength={120}
+                    aria-label="New expense category name"
+                    autoFocus
+                  />
+                  <Button type="button" size="sm" variant="secondary" disabled={savingCategory} onClick={addCategory}>
+                    {savingCategory ? 'Saving…' : 'Save'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={savingCategory}
+                    onClick={() => { setAddingCategory(false); setNewCategory(''); }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
           <div className="form-group">
             <label htmlFor="pay-amount">Amount (TSh) *</label>
