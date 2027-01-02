@@ -16,7 +16,9 @@ const {
   DEFAULT_OPENING_BALANCE_DATE,
   ENTRY_TYPES,
 } = require('../utils/bankingLedger');
-const { toSqlDateString, getBusinessTodayYmd } = require('../utils/businessDate');
+const { toSqlDateString, getBusinessTodayYmd, assertNotFutureBusinessDate } = require('../utils/businessDate');
+const { auditExpense, isPayrollPayment, payFromBank } = require('../utils/bankPayments');
+const { BUILTIN_EXPENSE_CATEGORIES } = require('./expenses');
 // postLedgerEntry + ENTRY_TYPES used by /credit
 
 function normalizeAccountType(value) {
@@ -158,6 +160,79 @@ router.get('/statement', authenticate, requireRole('admin'), async (req, res) =>
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+/* Expenses paid from a bank account. Payroll and salary advances are recorded elsewhere. */
+const NOT_PAID_HERE = new Set(['salaries', 'salary advance', 'bank deposit']);
+
+router.get('/expenses', authenticate, requireRole('admin'), async (req, res) => {
+  try {
+    const [payments, custom] = await Promise.all([
+      db.all(
+        `SELECT e.id, e.date, e.category, e.amount, e.description, e.receipt_number, e.payment_source, e.branch_id,
+                e.deposit_reference_number AS reference_number, e.created_by, a.name AS account_name, b.name AS branch_name
+         FROM expenses e
+         JOIN bank_accounts a ON a.id = e.bank_account_id
+         LEFT JOIN branches b ON b.id = e.branch_id
+         WHERE e.payment_source = 'bank' AND e.bank_deposit_id IS NULL AND COALESCE(e.is_voided, FALSE) = FALSE
+         ORDER BY e.date DESC, e.id DESC LIMIT 50`
+      ),
+      db.all('SELECT DISTINCT TRIM(name) AS name FROM expense_categories'),
+    ]);
+    const categories = new Map();
+    for (const name of ['Packaging Materials', ...BUILTIN_EXPENSE_CATEGORIES, ...custom.map((c) => c.name)]) {
+      const key = String(name || '').toLowerCase();
+      if (key && !NOT_PAID_HERE.has(key) && !categories.has(key)) categories.set(key, name);
+    }
+    res.json({
+      payments: payments.map((p) => ({ ...p, amount: Number(p.amount) || 0, is_payroll: isPayrollPayment(p) })),
+      categories: [...categories.values()].sort((a, b) => a.localeCompare(b)),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/expenses', authenticate, requireRole('admin'), async (req, res) => {
+  const { account_id, branch_id, date, amount, reference_number, allow_overdraw } = req.body || {};
+  const category = String(req.body?.category || '').trim().slice(0, 120);
+  const description = String(req.body?.description || '').trim() || null;
+  if (!category) return res.status(400).json({ error: 'Choose what the payment was for.' });
+  if (NOT_PAID_HERE.has(category.toLowerCase())) {
+    return res.status(400).json({
+      error: 'Payroll is recorded when you close the month under Payroll, and salary advances are paid in cash under Expenses.',
+    });
+  }
+  const ymd = toSqlDateString(date);
+  if (!ymd) return res.status(400).json({ error: 'Enter a valid payment date.' });
+  if (!assertNotFutureBusinessDate(ymd, res, 'date')) return undefined;
+  const branchId = branch_id == null || branch_id === '' ? null : Number(branch_id);
+  try {
+    if (branchId != null && !(Number.isInteger(branchId) && await db.get('SELECT id FROM branches WHERE id = ?', [branchId]))) {
+      return res.status(400).json({ error: 'That branch does not exist.' });
+    }
+    const actor = req.user?.fullName || req.user?.username || 'admin';
+    const payment = await db.withTransaction(async (tx) => {
+      const out = await payFromBank(tx, {
+        accountId: account_id,
+        date: ymd,
+        category,
+        amount,
+        branchId,
+        description,
+        reference: String(reference_number || '').trim() || null,
+        createdBy: actor,
+        allowOverdraw: allow_overdraw === true,
+      });
+      if (!out.duplicate_suppressed) {
+        await auditExpense(tx, 'create', out.expense_id, { after: { ...out, category, branch_id: branchId }, reason: 'Paid from bank', actor });
+      }
+      return out;
+    });
+    return res.status(payment.duplicate_suppressed ? 200 : 201).json(payment);
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message, code: err.status ? err.code : undefined });
   }
 });
 

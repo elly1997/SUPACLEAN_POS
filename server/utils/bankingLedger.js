@@ -35,19 +35,20 @@ function accountOpeningDate(account) {
   return normalizeDate(account?.opening_balance_date) || DEFAULT_OPENING_BALANCE_DATE;
 }
 
-async function getAccountById(accountId) {
+/** `conn` lets a caller run this inside its own transaction. */
+async function getAccountById(accountId, conn = db) {
   if (accountId == null || accountId === '') return null;
-  return db.get('SELECT * FROM bank_accounts WHERE id = ?', [Number(accountId)]);
+  return conn.get('SELECT * FROM bank_accounts WHERE id = ?', [Number(accountId)]);
 }
 
 /**
  * Running balance = opening_balance + ledger in/out on or after opening_balance_date only.
  */
-async function getAccountBalance(accountId) {
-  const account = await getAccountById(accountId);
+async function getAccountBalance(accountId, conn = db) {
+  const account = await getAccountById(accountId, conn);
   if (!account) return null;
   const openDate = accountOpeningDate(account);
-  const row = await db.get(
+  const row = await conn.get(
     `SELECT
        COALESCE(SUM(CASE WHEN direction = 'in' THEN amount ELSE 0 END), 0) AS inflow,
        COALESCE(SUM(CASE WHEN direction = 'out' THEN amount ELSE 0 END), 0) AS outflow
@@ -235,7 +236,7 @@ async function postLedgerEntry({
   referenceNumber = null,
   description = null,
   createdBy = null,
-}) {
+}, conn = db) {
   const amt = num(amount);
   if (!(amt > 0)) {
     const err = new Error('Ledger amount must be greater than 0');
@@ -247,7 +248,7 @@ async function postLedgerEntry({
     err.status = 400;
     throw err;
   }
-  const account = await getAccountById(accountId);
+  const account = await getAccountById(accountId, conn);
   if (!account) {
     const err = new Error('Bank / M-Pesa account not found');
     err.status = 404;
@@ -260,7 +261,7 @@ async function postLedgerEntry({
     throw err;
   }
 
-  const result = await db.run(
+  const result = await conn.run(
     `INSERT INTO banking_ledger (
        account_id, branch_id, entry_date, entry_type, direction, amount,
        counterparty_account_id, expense_id, bank_deposit_id, transaction_id, order_id,
@@ -284,14 +285,14 @@ async function postLedgerEntry({
     ]
   );
   const id = result.lastID ?? result.row?.id;
-  return db.get('SELECT * FROM banking_ledger WHERE id = ?', [id]);
+  return conn.get('SELECT * FROM banking_ledger WHERE id = ?', [id]);
 }
 
 /** Post expense outflow when paid from bank or mpesa account (P&L still comes from expenses row). */
-async function postExpensePayment({ expenseId, accountId, branchId, date, amount, description, createdBy }) {
+async function postExpensePayment({ expenseId, accountId, branchId, date, amount, description, referenceNumber = null, createdBy }, conn = db) {
   if (accountId == null || accountId === '') return null;
   // Idempotent: one ledger row per expense
-  const existing = await db.get(
+  const existing = await conn.get(
     `SELECT id FROM banking_ledger WHERE expense_id = ? AND entry_type = ? LIMIT 1`,
     [Number(expenseId), ENTRY_TYPES.EXPENSE_OUT]
   );
@@ -304,14 +305,16 @@ async function postExpensePayment({ expenseId, accountId, branchId, date, amount
     direction: 'out',
     amount,
     expenseId,
+    referenceNumber,
     description: description || `Expense #${expenseId}`,
     createdBy,
-  });
+  }, conn);
 }
 
-async function removeExpenseLedgerPosts(expenseId) {
-  if (expenseId == null) return;
-  await db.run(`DELETE FROM banking_ledger WHERE expense_id = ?`, [Number(expenseId)]);
+async function removeExpenseLedgerPosts(expenseId, conn = db) {
+  if (expenseId == null) return 0;
+  const result = await conn.run(`DELETE FROM banking_ledger WHERE expense_id = ?`, [Number(expenseId)]);
+  return Number(result.changes || 0);
 }
 
 /** Cash → bank/mpesa deposit credits the destination wallet. */

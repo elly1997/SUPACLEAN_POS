@@ -25,6 +25,15 @@ function call(path, query = {}, effectiveBranchId = null) {
 }
 
 (async () => {
+  for (const month of [undefined, '2026-11']) {
+    const p = await call('/performance', { month });
+    console.log(p.month, p.company.records);
+    for (const b of p.branches) {
+      console.log(b.rank ?? 'new', b.branch_name, 'score', b.score, b.suggestion, 'since', b.banking_since, b.checks);
+      console.table(b.metrics);
+    }
+  }
+  if (process.argv.includes('--performance')) process.exit(0);
   for (const [month, branch] of [[undefined, null], ['2026-11', null], [undefined, 8]]) {
     const s = await call('/summary', { month }, branch);
     console.log({ ...s, monthly: undefined, branches: undefined, customers: undefined });

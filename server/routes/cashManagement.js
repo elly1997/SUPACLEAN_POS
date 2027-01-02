@@ -702,7 +702,8 @@ async function calculateRemaining(date, openingBalance, cashSales, bookSales, br
     console.error('Error calculating card/M-Pesa/bank from transactions:', err);
   }
   
-  // Calculate expenses (normalize to calendar day; NULL branch_id legacy rows)
+  // Calculate expenses (normalize to calendar day; NULL branch_id legacy rows).
+  // Company-wide bank payments also have no branch, and belong to no branch's closing.
   const expensesRow = await db.all(`
     SELECT 
       SUM(CASE WHEN e.payment_source = 'cash' THEN e.amount ELSE 0 END) as expenses_from_cash,
@@ -710,7 +711,7 @@ async function calculateRemaining(date, openingBalance, cashSales, bookSales, br
       SUM(CASE WHEN e.payment_source = 'mpesa' THEN e.amount ELSE 0 END) as expenses_from_mpesa
     FROM expenses e
     WHERE e.date::date = $1::date
-    AND (e.branch_id = $2 OR e.branch_id IS NULL)
+    AND (e.branch_id = $2 OR (e.branch_id IS NULL AND COALESCE(e.payment_source, 'cash') <> 'bank'))
     ${sqlOperatingExpensesOnly()}
   `, [date, branchId]);
   
@@ -845,7 +846,7 @@ router.post('/daily', requireBranchAccess(), requirePermission('canManageCash'),
         SUM(CASE WHEN e.payment_source = 'mpesa' THEN e.amount ELSE 0 END) as expenses_from_mpesa
       FROM expenses e
       WHERE e.date::date = $1::date
-      AND (e.branch_id = $2 OR e.branch_id IS NULL)
+      AND (e.branch_id = $2 OR (e.branch_id IS NULL AND COALESCE(e.payment_source, 'cash') <> 'bank'))
       ${sqlOperatingExpensesOnly()}
     `, [today, branchId]);
     

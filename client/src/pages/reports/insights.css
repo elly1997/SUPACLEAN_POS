@@ -365,6 +365,142 @@
   height: 100%;
 }
 
+@media (min-width: 768px) {
+  .reports-tabs-modern .tab-btn {
+    padding-left: 13px;
+    padding-right: 13px;
+  }
+}
+
+/* Performance */
+.insight-scores {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 14px;
+}
+.insight-score {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+.insight-score header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+.insight-score header > div {
+  flex: 1;
+  min-width: 0;
+}
+.insight-score h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.insight-score small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.insight-score-rank {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-weight: 700;
+  background: var(--primary-light);
+  color: var(--primary-color);
+}
+.insight-score-total {
+  font-size: 28px;
+  line-height: 1;
+}
+.insight-score dl {
+  width: 100%;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+}
+.insight-score dl > div {
+  display: grid;
+  gap: 4px;
+}
+.insight-score dt {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+.insight-score dt span {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.insight-score dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.insight-score-checks {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--warning-light);
+}
+.insight-score-checks ul,
+.insight-rules {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.insight-rules {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-primary);
+}
+.insight-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+.insight-badge--good {
+  background: var(--success-light);
+  color: var(--success-color);
+}
+.insight-badge--bad {
+  background: var(--danger-light);
+  color: var(--danger-color);
+}
+.insight-record {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  min-width: 190px;
+}
+.insight-record small {
+  color: var(--text-secondary);
+}
+.insight-select {
+  padding: 7px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
 /* Savings planner */
 .insight-planner {
   display: flex;
@@ -409,6 +545,172 @@
   margin-left: 6px;
   font-weight: 400;
   color: var(--text-secondary);
+}
+
+/* Expense trend and statement */
+button.insight-flag {
+  cursor: pointer;
+}
+button.insight-flag:hover {
+  border-color: var(--primary-color);
+}
+.insight-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.insight-check input {
+  accent-color: var(--primary-color);
+}
+.insight-push {
+  margin-left: auto;
+}
+.insight-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.insight-sub.insight-warn {
+  color: var(--warning-color);
+}
+.insight-nowrap {
+  white-space: nowrap;
+}
+.insight-branch-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.insight-branch-chips button {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.insight-branch-chips button:hover,
+.insight-branch-chips button[aria-pressed='true'] {
+  border-color: var(--primary-color);
+}
+.insight-branch-chips button[aria-pressed='true'] {
+  background: var(--primary-light);
+}
+.insight-branch-chips span,
+.insight-branch-chips small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.insight-statement-what {
+  min-width: 140px;
+  overflow-wrap: anywhere;
+}
+.insight-statement-month th,
+.insight-statement-month td {
+  background: var(--bg-tertiary);
+  font-weight: 700;
+  color: var(--text-primary);
+  text-align: left;
+}
+.insight-statement-month td.num,
+.insight-statement tfoot td.num {
+  text-align: right;
+}
+.insight-statement tfoot th {
+  text-align: left;
+}
+.insight-filters select {
+  max-width: 100%;
+}
+.reports-kpi-strip.insight-kpis-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1100px) {
+  .reports-kpi-strip.insight-kpis-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.insight-trend-table {
+  margin-top: 16px;
+}
+@media (max-width: 640px) {
+  .insight-trend-table th {
+    white-space: normal;
+  }
+  .insight-trend-table th,
+  .insight-trend-table td {
+    padding: 8px 4px;
+    font-size: 11px;
+  }
+  .insight-trend-table th {
+    letter-spacing: 0;
+  }
+  .insight-trend-table small {
+    display: block;
+  }
+  .insight-toggle {
+    flex-wrap: wrap;
+  }
+  .insight-toggle button {
+    flex: 1 1 auto;
+  }
+  .insight-push {
+    margin-left: 0;
+  }
+  .insight-filters label:not(.insight-check),
+  .insight-filters select {
+    width: 100%;
+  }
+  /* Each entry becomes a short block on phones. */
+  .insight-statement table,
+  .insight-statement tbody,
+  .insight-statement tfoot {
+    display: block;
+  }
+  .insight-statement thead {
+    display: none;
+  }
+  .insight-statement tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .insight-statement tbody td {
+    grid-column: 1;
+    padding: 0;
+    border: 0;
+  }
+  .insight-statement tbody td:nth-child(4) {
+    grid-area: 1 / 2;
+  }
+  .insight-statement tbody td:nth-child(5) {
+    grid-area: 2 / 2;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .insight-statement tbody td:nth-child(5)::before {
+    content: 'Running ';
+  }
+  .insight-statement-what {
+    min-width: 0;
+  }
+  .insight-statement tfoot tr {
+    display: flex;
+    justify-content: space-between;
+  }
 }
 
 @media (max-width: 1100px) {

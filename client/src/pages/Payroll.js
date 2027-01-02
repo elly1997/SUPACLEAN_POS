@@ -7,11 +7,13 @@ import {
   getPayrollHistory,
   getSavedMonthlyPayroll,
   getSalaryAdvances,
+  getBankAccounts,
   getBranchFeatures,
   reopenPayrollMonth,
   saveMonthlyPayroll,
   updatePayrollEmployee
 } from '../api/api';
+import { sendBankPayment } from '../utils/bankPayment';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import useHorizontalScrollRegion from '../hooks/useHorizontalScrollRegion';
@@ -64,6 +66,9 @@ const sumPayrollLines = (lines) => {
   }
   return { employee_count: list.length, total_gross: totalGross, total_net: totalNet };
 };
+
+/** What the bank file sends: whole shillings, and nothing for anyone owed zero or less. */
+const sumBankPay = (lines) => lines.reduce((sum, l) => sum + Math.max(0, Math.round(Number(l.net_salary || 0))), 0);
 
 const todayYmd = () => {
   const d = new Date();
@@ -238,6 +243,9 @@ const Payroll = () => {
   const [periodStatus, setPeriodStatus] = useState('open');
   const [completedOn, setCompletedOn] = useState('');
   const [markCompleted, setMarkCompleted] = useState(false);
+  const [periodPayment, setPeriodPayment] = useState(null);
+  const [bankAccounts, setBankAccounts] = useState([]);
+  const [payAccountId, setPayAccountId] = useState('');
   const tableScrollHandlers = useHorizontalScrollRegion();
   const payrollPanHandlers = {
     onPointerDown: tableScrollHandlers.onPointerDown,
@@ -298,6 +306,7 @@ const Payroll = () => {
         const p = monthlyData.period;
         setPeriodStatus(p?.status === 'closed' ? 'closed' : 'open');
         setCompletedOn(p?.completed_on ? String(p.completed_on).slice(0, 10) : '');
+        setPeriodPayment(p?.payment || null);
         setMarkCompleted(false);
         const h = results[idx++].data || [];
         setPayrollHistory(h);
@@ -341,6 +350,18 @@ const Payroll = () => {
     load();
   }, [load]);
 
+  // Balances are read when the month is about to be closed, so they are up to date.
+  useEffect(() => {
+    if (!markCompleted) return;
+    getBankAccounts({ account_type: 'bank', active_only: '1' })
+      .then((res) => {
+        const rows = res.data || [];
+        setBankAccounts(rows);
+        if (rows.length === 1) setPayAccountId(String(rows[0].id));
+      })
+      .catch((err) => showToast(`Bank accounts could not be loaded: ${err.response?.data?.error || err.message}`, 'error'));
+  }, [markCompleted, showToast]);
+
   const employeeOptions = useMemo(() => employees.map((e) => ({ id: e.id, name: e.full_name })), [employees]);
   const filteredEmployees = useMemo(() => {
     const q = String(staffSearch || '').trim().toLowerCase();
@@ -365,6 +386,9 @@ const Payroll = () => {
       && Math.abs(Number(savedHistoryEntry.total_gross_compensation || 0) - payrollTotals.total_gross) < 1
       && Number(savedHistoryEntry.processed_employees || 0) === payrollTotals.employee_count
     : !hasSavedSnapshot;
+  const bankPayTotal = useMemo(() => sumBankPay(payroll), [payroll]);
+  const payAccount = bankAccounts.find((a) => String(a.id) === payAccountId) || null;
+  const paidBeforeOpening = payAccount && completedOn && completedOn < String(payAccount.opening_balance_date).slice(0, 10);
   const advancesTotal = advances.reduce((sum, a) => sum + Number(a.amount || 0), 0);
   const slipLine = useMemo(
     () => payroll.find((row) => String(row.employee_id) === String(slipEmployeeId)) || null,
@@ -472,15 +496,29 @@ const Payroll = () => {
       showToast('Choose the payroll completion date before saving as closed', 'error');
       return;
     }
+    if (markCompleted && bankPayTotal > 0 && !payAccount) {
+      showToast('Choose the bank account that paid the salaries', 'error');
+      return;
+    }
     setSaving(true);
     try {
-      await saveMonthlyPayroll({
+      const res = await sendBankPayment((extra) => saveMonthlyPayroll({
         month_key: monthKey,
         lines: payroll,
         mark_closed: markCompleted,
-        completed_on: markCompleted ? completedOn : undefined
-      });
-      showToast(markCompleted ? 'Payroll saved and marked closed' : 'Monthly payroll saved', 'success');
+        completed_on: markCompleted ? completedOn : undefined,
+        bank_account_id: markCompleted ? Number(payAccountId) || null : undefined,
+        ...extra
+      }));
+      if (!res) return;
+      const paid = res.data?.payment;
+      if (paid?.changes_balance) {
+        showToast(`Payroll closed. ${moneyTzs(paid.amount)} was taken from ${paid.account_name}, which now has ${moneyTzs(paid.balance_after)}.`, 'success');
+      } else if (paid) {
+        showToast(`Payroll closed and recorded as paid from ${paid.account_name}. Its opening balance already covers this date, so the balance did not change.`, 'success');
+      } else {
+        showToast(markCompleted ? 'Payroll saved and marked closed' : 'Monthly payroll saved', 'success');
+      }
       setMarkCompleted(false);
       load();
     } catch (err) {
@@ -492,11 +530,17 @@ const Payroll = () => {
 
   const reopenPayroll = async () => {
     if (periodStatus !== 'closed') return;
-    if (!window.confirm('Reopen this payroll month? You can edit figures again; saving will update the stored payroll.')) return;
+    const refund = periodPayment ? ` The ${moneyTzs(periodPayment.amount)} payment from ${periodPayment.account_name} will be cancelled until you close the month again.` : '';
+    if (!window.confirm(`Reopen this payroll month? You can edit figures again; saving will update the stored payroll.${refund}`)) return;
     setReopening(true);
     try {
-      await reopenPayrollMonth(monthKey);
-      showToast('Payroll month reopened', 'success');
+      const { data } = await reopenPayrollMonth(monthKey);
+      showToast(
+        data?.returned?.changes_balance
+          ? `Payroll month reopened. ${moneyTzs(data.returned.amount)} was put back into ${data.returned.account_name}.`
+          : 'Payroll month reopened',
+        'success'
+      );
       load();
     } catch (err) {
       showToast(`Error reopening: ${err.response?.data?.error || err.message}`, 'error');
@@ -1089,7 +1133,7 @@ const Payroll = () => {
             <div className="verification-head-actions">
               <button
                 type="button"
-                className="btn-secondary btn-small"
+                className="btn-secondary btn-small payroll-scroll-btn"
                 onClick={() => scrollVerificationX(-320)}
                 title="Scroll left"
               >
@@ -1097,7 +1141,7 @@ const Payroll = () => {
               </button>
               <button
                 type="button"
-                className="btn-secondary btn-small"
+                className="btn-secondary btn-small payroll-scroll-btn"
                 onClick={() => scrollVerificationX(320)}
                 title="Scroll right"
               >
@@ -1116,7 +1160,8 @@ const Payroll = () => {
           </div>
           {periodStatus === 'closed' && (
             <div className="payroll-period-banner">
-              This month is closed and figures are frozen from the last save. Reopen above to change amounts.
+              This month is closed and figures are frozen from the last save.
+              {periodPayment ? ` ${moneyTzs(periodPayment.amount)} was paid from ${periodPayment.account_name}.` : ''} Reopen above to change amounts.
             </div>
           )}
           {periodStatus === 'open' && (
@@ -1133,13 +1178,29 @@ const Payroll = () => {
                     if (v && !completedOn) setCompletedOn(todayYmd());
                   }}
                 />
-                Mark payroll completed (requires completion date)
+                Salaries are paid: close this month
               </label>
               {markCompleted && (
-                <label className="payroll-inline-date">
-                  Payroll date
-                  <input type="date" value={completedOn} onChange={(e) => setCompletedOn(e.target.value)} />
-                </label>
+                <>
+                  <label className="payroll-inline-date">
+                    Date paid
+                    <input type="date" max={todayYmd()} value={completedOn} onChange={(e) => setCompletedOn(e.target.value)} />
+                  </label>
+                  <label className="payroll-inline-date">
+                    Paid from
+                    <select value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)}>
+                      <option value="">Select bank account…</option>
+                      {bankAccounts.map((a) => <option key={a.id} value={a.id}>{a.name} · {moneyTzs(a.balance)}</option>)}
+                    </select>
+                  </label>
+                  <p className={`payroll-close-summary${payAccount && !paidBeforeOpening && payAccount.balance < bankPayTotal ? ' is-warning' : ''}`} role="status">
+                    Net pay of {moneyTzs(bankPayTotal)} will be recorded as paid from the bank.
+                    {payAccount && (paidBeforeOpening
+                      ? ` This date is before the opening balance of ${payAccount.name}, so its balance will not change.`
+                      : ` ${payAccount.name} will have ${moneyTzs(payAccount.balance - bankPayTotal)} left.`)}
+                    {advancesTotal > 0 && ` Advances of ${moneyTzs(advancesTotal)} were already paid in cash and are not included.`}
+                  </p>
+                </>
               )}
             </div>
           )}
@@ -1183,18 +1244,18 @@ const Payroll = () => {
                 {payroll.map((r) => (
                   <tr key={r.employee_id}>
                     <td>{r.full_name}</td>
-                    <td className="num"><input type="number" disabled={periodStatus === 'closed'} value={r.gross_salary || 0} onChange={(e) => updateLineField(r.employee_id, 'gross_salary', e.target.value)} /></td>
-                    <td className="num"><input type="number" disabled={periodStatus === 'closed'} value={r.bonuses || 0} onChange={(e) => updateLineField(r.employee_id, 'bonuses', e.target.value)} /></td>
-                    <td><input type="checkbox" disabled={periodStatus === 'closed'} checked={r.nssf_enabled !== false} onMouseDown={stopDragBubbling} onClick={stopDragBubbling} onChange={(e) => updateLineField(r.employee_id, 'nssf_enabled', e.target.checked, false)} /></td>
-                    <td className="num">{Number(r.nssf_amount || 0).toLocaleString()}</td>
-                    <td className="num">{Number(r.employer_nssf_amount || 0).toLocaleString()}</td>
-                    <td className="num">{Number(r.taxable_income || 0).toLocaleString()}</td>
-                    <td><input type="checkbox" disabled={periodStatus === 'closed'} checked={r.paye_enabled !== false} onMouseDown={stopDragBubbling} onClick={stopDragBubbling} onChange={(e) => updateLineField(r.employee_id, 'paye_enabled', e.target.checked, false)} /></td>
-                    <td className="num">{Number(r.paye_estimate || 0).toLocaleString()}</td>
-                    <td className="num">{Number(r.salary_advances || 0).toLocaleString()}</td>
-                    <td className="num"><input type="number" disabled={periodStatus === 'closed'} value={r.other_deductions || 0} onChange={(e) => updateLineField(r.employee_id, 'other_deductions', e.target.value)} /></td>
-                    <td className="num"><strong>{Number(r.net_salary || 0).toLocaleString()}</strong></td>
-                    <td className="num"><strong>{Number(r.total_employer_cost || 0).toLocaleString()}</strong></td>
+                    <td data-label="Gross" className="num"><input type="number" disabled={periodStatus === 'closed'} value={r.gross_salary || 0} onChange={(e) => updateLineField(r.employee_id, 'gross_salary', e.target.value)} /></td>
+                    <td data-label="Bonus" className="num"><input type="number" disabled={periodStatus === 'closed'} value={r.bonuses || 0} onChange={(e) => updateLineField(r.employee_id, 'bonuses', e.target.value)} /></td>
+                    <td data-label="NSSF on"><input type="checkbox" disabled={periodStatus === 'closed'} checked={r.nssf_enabled !== false} onMouseDown={stopDragBubbling} onClick={stopDragBubbling} onChange={(e) => updateLineField(r.employee_id, 'nssf_enabled', e.target.checked, false)} /></td>
+                    <td data-label="Staff NSSF" className="num">{Number(r.nssf_amount || 0).toLocaleString()}</td>
+                    <td data-label="Employer NSSF" className="num">{Number(r.employer_nssf_amount || 0).toLocaleString()}</td>
+                    <td data-label="Taxable" className="num">{Number(r.taxable_income || 0).toLocaleString()}</td>
+                    <td data-label="PAYE on"><input type="checkbox" disabled={periodStatus === 'closed'} checked={r.paye_enabled !== false} onMouseDown={stopDragBubbling} onClick={stopDragBubbling} onChange={(e) => updateLineField(r.employee_id, 'paye_enabled', e.target.checked, false)} /></td>
+                    <td data-label="PAYE" className="num">{Number(r.paye_estimate || 0).toLocaleString()}</td>
+                    <td data-label="Advances" className="num">{Number(r.salary_advances || 0).toLocaleString()}</td>
+                    <td data-label="Other ded." className="num"><input type="number" disabled={periodStatus === 'closed'} value={r.other_deductions || 0} onChange={(e) => updateLineField(r.employee_id, 'other_deductions', e.target.value)} /></td>
+                    <td data-label="Net pay" className="num"><strong>{Number(r.net_salary || 0).toLocaleString()}</strong></td>
+                    <td data-label="Employer cost" className="num"><strong>{Number(r.total_employer_cost || 0).toLocaleString()}</strong></td>
                   </tr>
                 ))}
                 {payroll.length === 0 && <tr><td colSpan={13}>{loading ? 'Loading payroll rows...' : 'No payroll rows'}</td></tr>}

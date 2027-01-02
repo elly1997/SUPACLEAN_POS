@@ -42,16 +42,26 @@ async function request(role, method, path, body) {
 }
 
 test('every report answers with no data at all', async () => {
-  for (const path of ['/summary', '/retention', '/stock', '/stock/receipts', '/credit', '/expense-insight', '/banking?start_date=2026-01-01&end_date=2026-01-31']) {
+  for (const path of ['/summary', '/retention', '/stock', '/stock/receipts', '/credit', '/expense-insight', '/expense-insight/statement?category=lunch', '/expense-insight/statement?category=lunch&month=all', '/banking?start_date=2026-01-01&end_date=2026-01-31']) {
     const res = await request('admin', 'GET', path);
     assert.equal(res.status, 200, path);
   }
 });
 
 test('cashiers cannot open the decision reports', async () => {
-  for (const path of ['/summary', '/retention', '/stock', '/stock/receipts', '/credit', '/expense-insight', '/banking']) {
+  for (const path of ['/summary', '/retention', '/stock', '/stock/receipts', '/credit', '/expense-insight', '/expense-insight/statement?category=lunch', '/banking']) {
     assert.equal((await request('cashier', 'GET', path)).status, 403, path);
   }
+});
+
+test('an expense statement needs an expense', async () => {
+  assert.equal((await request('admin', 'GET', '/expense-insight/statement')).status, 400);
+});
+
+test('only an admin can see the manager scorecard', async () => {
+  assert.equal((await request('admin', 'GET', '/performance')).status, 200);
+  assert.equal((await request('manager', 'GET', '/performance')).status, 403);
+  assert.equal((await request('cashier', 'GET', '/performance')).status, 403);
 });
 
 test('the items report rejects bad periods and cashiers', async () => {

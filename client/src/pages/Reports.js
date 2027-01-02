@@ -5,6 +5,7 @@ import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import { monthRange, recentMonths } from './reports/shared';
 import OverviewReport from './reports/OverviewReport';
+import PerformanceReport from './reports/PerformanceReport';
 import StockReport from './reports/StockReport';
 import CreditReport from './reports/CreditReport';
 import ExpenseReport from './reports/ExpenseReport';
@@ -77,6 +78,7 @@ const Reports = () => {
 
   const tabs = [
     { key: 'overview', label: 'Overview' },
+    isAdmin && { key: 'performance', label: 'Performance' },
     { key: 'stock', label: 'Stock' },
     { key: 'credit', label: 'Customer credit' },
     canSeeExpenses && { key: 'expenses', label: 'Expenses' },
@@ -136,6 +138,7 @@ const Reports = () => {
       {/* Remounting per branch clears the old branch's figures and filters. */}
       <React.Fragment key={String(selectedBranchId ?? 'all')}>
         {activeTab === 'overview' && <OverviewReport {...byMonth} onOpen={openTab} canOpen={canOpen} showToast={showToast} />}
+        {activeTab === 'performance' && <PerformanceReport {...byMonth} />}
         {activeTab === 'stock' && <StockReport scopeLabel={scopeLabel} />}
         {activeTab === 'credit' && <CreditReport {...byMonth} />}
         {activeTab === 'expenses' && <ExpenseReport {...byMonth} isAdmin={isAdmin} showToast={showToast} />}

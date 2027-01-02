@@ -98,6 +98,7 @@ const AdminBranches = () => {
     { key: 'price_list_view', label: 'Price List View', description: 'View prices (read-only)' },
     { key: 'cash_management', label: 'Cash Management', description: 'Manage daily cash and payments' },
     { key: 'expenses', label: 'Expenses', description: 'Record and manage expenses' },
+    { key: 'bank_expenses', label: 'Pay Expenses from Bank', description: 'Let this branch\'s manager record expenses paid from a bank account. Needs Expenses switched on too' },
     { key: 'reports_basic', label: 'Basic Reports', description: 'View sales and transaction reports' },
     { key: 'bank_deposits', label: 'Bank Deposits', description: 'Record bank deposits' },
     { key: 'service_management', label: 'Service Management', description: 'Manage services and items' },

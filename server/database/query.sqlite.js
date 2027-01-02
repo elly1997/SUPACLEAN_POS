@@ -99,11 +99,15 @@ const pool = {
   },
 };
 
+/** Local development only: one shared connection, so this does not roll back on failure. */
+const withTransaction = (fn) => fn({ all, get, run });
+
 module.exports = {
   all,
   get,
   run,
   query,
+  withTransaction,
   getPool: () => pool,
   convertQuery,
   pool,

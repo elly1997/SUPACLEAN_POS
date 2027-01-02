@@ -786,12 +786,15 @@ export const setReportsMonthlyTarget = (amount) =>
 // Decision reports (always live: stale figures would mislead)
 export const getSummaryReport = (month) => api.get('/reports/summary', { params: { month } });
 export const getRetentionReport = (month) => api.get('/reports/retention', { params: { month } });
+export const getPerformanceReport = (month) => api.get('/reports/performance', { params: { month } });
 export const getItemsReport = (startDate, endDate) =>
   api.get('/reports/items', { params: { start_date: startDate, end_date: endDate } });
 export const getStockReport = () => api.get('/reports/stock');
 export const getUncollectedReceipts = () => api.get('/reports/stock/receipts');
 export const getCreditReport = (month) => api.get('/reports/credit', { params: { month } });
 export const getExpenseInsight = (month) => api.get('/reports/expense-insight', { params: { month } });
+export const getExpenseStatement = (category, month, params = {}) =>
+  api.get('/reports/expense-insight/statement', { params: { category, month, ...params } });
 export const setExpenseClass = (category, cls) =>
   api.put('/reports/expense-insight/class', { category, class: cls });
 export const getBankingReport = (startDate, endDate) =>
@@ -893,8 +896,9 @@ export const updatePayrollEmployee = (id, data) => api.put(`/payroll/employees/$
 export const getSalaryAdvances = (params = {}) => api.get('/payroll/advances', { params });
 export const createSalaryAdvance = (data) => api.post('/payroll/advances', data);
 export const getMonthlyPayroll = (month) => api.get('/payroll/monthly', { params: { month } });
-export const saveMonthlyPayroll = (payload) => api.post('/payroll/monthly/save', payload);
-export const reopenPayrollMonth = (monthKey) => api.post('/payroll/monthly/reopen', { month_key: monthKey });
+// Closing and reopening a month moves money in the bank, so neither may be replayed later from the offline queue.
+export const saveMonthlyPayroll = (payload) => api.post('/payroll/monthly/save', payload, { skipOfflineQueue: true, timeout: 45000 });
+export const reopenPayrollMonth = (monthKey) => api.post('/payroll/monthly/reopen', { month_key: monthKey }, { skipOfflineQueue: true });
 export const getSavedMonthlyPayroll = (month) => api.get('/payroll/monthly/saved', { params: { month } });
 export const getPayrollHistory = (params = {}) => api.get('/payroll/history', { params });
 
@@ -1032,6 +1036,9 @@ export const getBankAccountLedger = (id, params) => api.get(`/bank-accounts/${id
 export const getBankingLedgerAll = (params) => api.get('/bank-accounts/ledger/all', { params });
 /** Admin: statement with monthly opening/closing and running balance (respects opening_balance_date) */
 export const getBankingStatement = (params) => api.get('/bank-accounts/statement', { params });
+/** Expenses paid from a bank account (admin): the latest payments, and the categories to choose from. */
+export const getBankExpenses = () => api.get('/bank-accounts/expenses');
+export const payBankExpense = (data) => api.post('/bank-accounts/expenses', data, { skipOfflineQueue: true });
 export const transferBankAccount = (data) => api.post('/bank-accounts/transfer', data);
 export const withdrawBankAccount = (data) => api.post('/bank-accounts/withdraw', data);
 export const creditBankAccount = (data) => api.post('/bank-accounts/credit', data);

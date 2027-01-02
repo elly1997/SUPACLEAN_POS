@@ -404,7 +404,20 @@
   color: var(--text-secondary);
 }
 
+.payroll-close-summary {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.payroll-close-summary.is-warning {
+  color: var(--danger-color);
+}
+
+.payroll-inline-date select,
 .payroll-inline-date input[type='date'] {
+  max-width: 100%;
   min-height: 38px;
   padding: 6px 10px;
   border-radius: var(--radius-sm);
@@ -997,6 +1010,20 @@
 }
 
 @media (max-width: 640px) {
+  .payroll-close-row {
+    gap: 10px;
+  }
+  .payroll-inline-date {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  /* Starting from zero width keeps long account names from widening the page. */
+  .payroll-inline-date select,
+  .payroll-inline-date input[type='date'] {
+    flex: 1;
+    width: 0;
+    min-width: 0;
+  }
   .salary-slip-person {
     text-align: left;
   }
@@ -1329,4 +1356,89 @@
 
 .pay-stub-row--pending {
   border-left-color: var(--status-pending);
+}
+
+/* Tablets and phones: 13 columns cannot fit, so each employee is a block with every figure in full. */
+@media (max-width: 1200px) {
+  .verification-head-actions .payroll-scroll-btn {
+    display: none;
+  }
+
+  .payroll-table-wrap.verification-wrap {
+    max-height: none;
+    cursor: auto;
+  }
+
+  .payroll-table.payroll-table--verification,
+  .payroll-table--verification tbody {
+    display: block;
+  }
+
+  .payroll-table--verification thead {
+    display: none;
+  }
+
+  .payroll-table--verification tr {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .payroll-table--verification tr:last-child {
+    border-bottom: 0;
+  }
+
+  .payroll-table.payroll-table--verification td {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    font-size: 14px;
+    text-align: left;
+    overflow: visible;
+  }
+
+  .payroll-table.payroll-table--verification td:first-child {
+    position: static;
+    grid-column: 1 / -1;
+    width: auto;
+    background: none;
+    box-shadow: none;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .payroll-table--verification td[data-label]::before {
+    content: attr(data-label);
+    font-size: 12px;
+    font-weight: 400;
+    white-space: normal;
+    color: var(--text-secondary);
+  }
+
+  .payroll-table.payroll-table--verification td input[type='number'] {
+    min-height: 36px;
+    padding: 6px 8px;
+    font-size: 14px;
+  }
+
+  .payroll-table.payroll-table--verification td input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    transform: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .payroll-table--verification tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 14px 12px;
+  }
 }

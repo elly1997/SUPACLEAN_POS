@@ -3,6 +3,12 @@ const router = express.Router();
 const db = require('../database/query');
 const { authenticate, requireBranchAccess, requireBranchFeature } = require('../middleware/auth');
 const { requirePermission } = require('../middleware/permissions');
+const { assertNotFutureBusinessDate, toSqlDateString } = require('../utils/businessDate');
+const { findPayrollPayment, payPayroll, reversePayroll, fail } = require('../utils/bankPayments');
+
+/** Earlier months were closed before payroll was linked to a bank account. */
+const FIRST_BANK_PAID_MONTH = '2026-12';
+
 router.use(authenticate, requireBranchAccess(), requireBranchFeature('payroll'));
 
 function monthKeyOrNow(v) {
@@ -56,8 +62,24 @@ function estimateMonthlyPAYE(taxableIncome) {
   return 128000 + (x - 1000000) * 0.30;
 }
 
-async function monthAdvanceMap(monthKey) {
-  const rows = await db.all(
+/** Net pay as the bank file sends it: whole shillings, and nothing for anyone owed zero or less. */
+const bankPay = (line) => Math.max(0, Math.round(parseMoney(line.net_salary)));
+
+/** Advances given after a draft was saved must still come off that person's pay. */
+function withCurrentAdvances(line, advMap) {
+  const advances = advMap.get(Number(line.employee_id)) || 0;
+  const extra = advances - parseMoney(line.salary_advances);
+  if (Math.abs(extra) < 0.01) return line;
+  return {
+    ...line,
+    salary_advances: advances,
+    total_deductions: parseMoney(line.total_deductions) + extra,
+    net_salary: parseMoney(line.net_salary) - extra,
+  };
+}
+
+async function monthAdvanceMap(monthKey, conn = db) {
+  const rows = await conn.all(
     `SELECT employee_id, COALESCE(SUM(amount), 0) AS total
      FROM salary_advances
      WHERE to_char(advance_date::date, 'YYYY-MM') = ?
@@ -393,6 +415,7 @@ router.get('/monthly', requirePermission('canManagePayroll'), async (req, res) =
 
     if (isClosed) {
       const lines = (savedRows || []).map(mapSavedPayrollRowToLine);
+      const payment = await findPayrollPayment(db, month);
       return res.json({
         month_key: month,
         lines,
@@ -400,7 +423,8 @@ router.get('/monthly', requirePermission('canManagePayroll'), async (req, res) =
         has_saved_snapshot: lines.length > 0,
         period: {
           status: 'closed',
-          completed_on: periodRow.completed_on ? String(periodRow.completed_on).slice(0, 10) : null
+          completed_on: toSqlDateString(periodRow.completed_on),
+          payment: payment && { amount: parseMoney(payment.amount), account_name: payment.account_name }
         }
       });
     }
@@ -416,13 +440,13 @@ router.get('/monthly', requirePermission('canManagePayroll'), async (req, res) =
 
     for (const e of employees || []) {
       const saved = savedMap.get(Number(e.id));
-      lineByEmployee.set(Number(e.id), saved || buildLineFromEmployee(e, advMap));
+      lineByEmployee.set(Number(e.id), saved ? withCurrentAdvances(saved, advMap) : buildLineFromEmployee(e, advMap));
     }
 
     // Keep saved lines for inactive staff so historical months stay complete after save.
     for (const [empId, line] of savedMap) {
       if (!lineByEmployee.has(empId)) {
-        lineByEmployee.set(empId, line);
+        lineByEmployee.set(empId, withCurrentAdvances(line, advMap));
       }
     }
 
@@ -492,11 +516,9 @@ router.get('/history', requirePermission('canManagePayroll'), async (req, res) =
       let payrollStatus = 'Open';
       if (rawStatus === 'closed') payrollStatus = 'Closed';
       else if (rawStatus === 'open') payrollStatus = 'Open';
-      else if (r.month_key < currentMonth) payrollStatus = 'Closed';
+      else if (r.month_key < currentMonth && r.month_key < FIRST_BANK_PAID_MONTH) payrollStatus = 'Closed';
       else payrollStatus = 'Open';
-      const completedOn = r.completed_on
-        ? String(r.completed_on).slice(0, 10)
-        : null;
+      const completedOn = toSqlDateString(r.completed_on);
       const totalNet = parseMoney(r.total_net_salary);
       const outstandingNetPay = payrollStatus === 'Open' ? totalNet : 0;
       const overdueOpen = payrollStatus === 'Open' && String(r.month_key) < currentMonth;
@@ -527,98 +549,137 @@ router.post('/monthly/save', requirePermission('canManagePayroll'), async (req, 
   if (markClosed && !/^\d{4}-\d{2}-\d{2}$/.test(completedOnRaw)) {
     return res.status(400).json({ error: 'completed_on is required when closing payroll (YYYY-MM-DD)' });
   }
+  if (markClosed && !assertNotFutureBusinessDate(completedOnRaw, res, 'completed_on')) return;
+  const actor = req.user?.fullName || req.user?.username || 'Admin';
+  const paid = lines.filter((line) => bankPay(line) > 0);
+  const payTotal = paid.reduce((sum, line) => sum + bankPay(line), 0);
   try {
-    const periodRow = await db.get('SELECT status FROM payroll_periods WHERE month_key = ?', [month]);
-    if (periodRow && String(periodRow.status).toLowerCase() === 'closed' && !markClosed) {
-      return res.status(400).json({ error: 'This payroll month is closed. Reopen it before saving changes.' });
-    }
+    // Figures, closed status and bank payment are saved together or not at all.
+    const payment = await db.withTransaction(async (tx) => {
+      await tx.run("INSERT INTO payroll_periods (month_key, status) VALUES (?, 'open') ON CONFLICT (month_key) DO NOTHING", [month]);
+      const periodRow = await tx.get('SELECT status FROM payroll_periods WHERE month_key = ? FOR UPDATE', [month]);
+      if (String(periodRow?.status).toLowerCase() === 'closed') {
+        throw fail(markClosed ? 409 : 400, 'This payroll month is closed. Reopen it before saving changes.', 'payroll_closed');
+      }
+      if (markClosed) {
+        const advances = await monthAdvanceMap(month, tx);
+        const stale = lines.filter((line) => Math.abs((advances.get(Number(line.employee_id)) || 0) - parseMoney(line.salary_advances)) >= 1);
+        if (stale.length) {
+          throw fail(
+            409,
+            `Salary advances changed since this page was opened (${stale.map((l) => l.full_name || `staff ${l.employee_id}`).join(', ')}). Reload the page, check the net pay, then close the month.`,
+            'advances_changed'
+          );
+        }
+      }
 
-    for (const line of lines) {
-      await db.run(
-        `INSERT INTO payroll_monthly
-          (month_key, employee_id, gross_salary, allowances, bonuses, nssf_amount, nssf_employee_rate, nssf_employer_rate, employer_nssf_amount, taxable_income, paye_amount, other_deductions, salary_advances, total_deductions, net_salary, branch_id, computed_by, nssf_enabled, paye_enabled)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-         ON CONFLICT (month_key, employee_id) DO UPDATE SET
-          gross_salary = EXCLUDED.gross_salary,
-          allowances = EXCLUDED.allowances,
-          bonuses = EXCLUDED.bonuses,
-          nssf_amount = EXCLUDED.nssf_amount,
-          nssf_employee_rate = EXCLUDED.nssf_employee_rate,
-          nssf_employer_rate = EXCLUDED.nssf_employer_rate,
-          employer_nssf_amount = EXCLUDED.employer_nssf_amount,
-          taxable_income = EXCLUDED.taxable_income,
-          paye_amount = EXCLUDED.paye_amount,
-          other_deductions = EXCLUDED.other_deductions,
-          salary_advances = EXCLUDED.salary_advances,
-          total_deductions = EXCLUDED.total_deductions,
-          net_salary = EXCLUDED.net_salary,
-          branch_id = EXCLUDED.branch_id,
-          computed_by = EXCLUDED.computed_by,
-          nssf_enabled = EXCLUDED.nssf_enabled,
-          paye_enabled = EXCLUDED.paye_enabled,
-          computed_at = CURRENT_TIMESTAMP`,
-        [
-          month,
-          Number(line.employee_id),
-          parseMoney(line.gross_salary),
-          parseMoney(line.allowances),
-          parseMoney(line.bonuses),
-          parseMoney(line.nssf_amount),
-          parseMoney(line.nssf_employee_rate, 10),
-          parseMoney(line.nssf_employer_rate, 10),
-          parseMoney(line.employer_nssf_amount),
-          parseMoney(line.taxable_income),
-          parseMoney(line.paye_estimate ?? line.paye_amount),
-          parseMoney(line.other_deductions),
-          parseMoney(line.salary_advances),
-          parseMoney(line.total_deductions),
-          parseMoney(line.net_salary),
-          null,
-          req.user?.fullName || req.user?.username || 'Admin',
-          line.nssf_enabled !== false,
-          line.paye_enabled !== false
-        ]
-      );
-    }
+      for (const line of lines) {
+        await tx.run(
+          `INSERT INTO payroll_monthly
+            (month_key, employee_id, gross_salary, allowances, bonuses, nssf_amount, nssf_employee_rate, nssf_employer_rate, employer_nssf_amount, taxable_income, paye_amount, other_deductions, salary_advances, total_deductions, net_salary, branch_id, computed_by, nssf_enabled, paye_enabled)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+           ON CONFLICT (month_key, employee_id) DO UPDATE SET
+            gross_salary = EXCLUDED.gross_salary,
+            allowances = EXCLUDED.allowances,
+            bonuses = EXCLUDED.bonuses,
+            nssf_amount = EXCLUDED.nssf_amount,
+            nssf_employee_rate = EXCLUDED.nssf_employee_rate,
+            nssf_employer_rate = EXCLUDED.nssf_employer_rate,
+            employer_nssf_amount = EXCLUDED.employer_nssf_amount,
+            taxable_income = EXCLUDED.taxable_income,
+            paye_amount = EXCLUDED.paye_amount,
+            other_deductions = EXCLUDED.other_deductions,
+            salary_advances = EXCLUDED.salary_advances,
+            total_deductions = EXCLUDED.total_deductions,
+            net_salary = EXCLUDED.net_salary,
+            branch_id = EXCLUDED.branch_id,
+            computed_by = EXCLUDED.computed_by,
+            nssf_enabled = EXCLUDED.nssf_enabled,
+            paye_enabled = EXCLUDED.paye_enabled,
+            computed_at = CURRENT_TIMESTAMP`,
+          [
+            month,
+            Number(line.employee_id),
+            parseMoney(line.gross_salary),
+            parseMoney(line.allowances),
+            parseMoney(line.bonuses),
+            parseMoney(line.nssf_amount),
+            parseMoney(line.nssf_employee_rate, 10),
+            parseMoney(line.nssf_employer_rate, 10),
+            parseMoney(line.employer_nssf_amount),
+            parseMoney(line.taxable_income),
+            parseMoney(line.paye_estimate ?? line.paye_amount),
+            parseMoney(line.other_deductions),
+            parseMoney(line.salary_advances),
+            parseMoney(line.total_deductions),
+            parseMoney(line.net_salary),
+            null,
+            req.user?.fullName || req.user?.username || 'Admin',
+            line.nssf_enabled !== false,
+            line.paye_enabled !== false
+          ]
+        );
+      }
 
-    if (markClosed) {
-      await db.run(
+      if (!markClosed) return null;
+      await tx.run(
         `INSERT INTO payroll_periods (month_key, status, completed_on, closed_at, closed_by)
-         VALUES ($1, 'closed', $2::date, CURRENT_TIMESTAMP, $3)
-         ON CONFLICT (month_key) DO UPDATE SET
-           status = 'closed',
-           completed_on = EXCLUDED.completed_on,
-           closed_at = CURRENT_TIMESTAMP,
-           closed_by = EXCLUDED.closed_by`,
-        [month, completedOnRaw, req.user?.fullName || req.user?.username || 'Admin']
+           VALUES ($1, 'closed', $2::date, CURRENT_TIMESTAMP, $3)
+           ON CONFLICT (month_key) DO UPDATE SET
+             status = 'closed',
+             completed_on = EXCLUDED.completed_on,
+             closed_at = CURRENT_TIMESTAMP,
+             closed_by = EXCLUDED.closed_by`,
+        [month, completedOnRaw, actor]
       );
-    }
+      if (!(payTotal > 0)) return null;
+      return payPayroll(tx, {
+        monthKey: month,
+        amount: payTotal,
+        staffCount: paid.length,
+        accountId: req.body.bank_account_id,
+        date: completedOnRaw,
+        actor,
+        allowOverdraw: req.body.allow_overdraw === true,
+      });
+    });
 
     res.json({
       success: true,
       message: markClosed ? `Payroll closed for ${month}` : `Payroll saved for ${month}`,
       count: lines.length,
+      payment,
       period: markClosed
         ? { status: 'closed', completed_on: completedOnRaw }
         : { status: 'open', completed_on: null }
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.status ? err.code : undefined });
   }
 });
 
 router.post('/monthly/reopen', requirePermission('canManagePayroll'), async (req, res) => {
   const month = monthKeyOrNow(req.body.month_key);
   try {
-    const n = await db.run('DELETE FROM payroll_periods WHERE month_key = ?', [month]);
-    if (!n.changes) {
+    // The month stays on record as open; without a row, older months count as closed.
+    const { reopened, returned } = await db.withTransaction(async (tx) => {
+      const n = await tx.run(
+        `UPDATE payroll_periods SET status = 'open', completed_on = NULL, closed_at = NULL, closed_by = NULL
+         WHERE month_key = ? AND status = 'closed'`,
+        [month]
+      );
+      if (!n.changes) return { reopened: false };
+      const actor = req.user?.fullName || req.user?.username || 'Admin';
+      return { reopened: true, returned: await reversePayroll(tx, { monthKey: month, actor }) };
+    });
+    if (!reopened) {
       return res.json({
         success: true,
         message: `Payroll month ${month} is already open`,
         period: { status: 'open', completed_on: null }
       });
     }
-    res.json({ success: true, message: `Payroll month ${month} reopened`, period: { status: 'open', completed_on: null } });
+    res.json({ success: true, message: `Payroll month ${month} reopened`, returned, period: { status: 'open', completed_on: null } });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

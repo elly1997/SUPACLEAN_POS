@@ -395,3 +395,121 @@
     width: 100%;
   }
 }
+
+/* Move money: action picker, and expenses paid from the bank */
+.banking-list-card .banking-move-action {
+  max-width: 300px;
+  margin-bottom: 14px;
+}
+
+.banking-form-wide {
+  grid-column: 1 / -1;
+}
+
+.banking-pay-latest {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-color);
+}
+
+.banking-pay-latest h3 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.banking-form-hint.is-warning {
+  color: var(--danger-color);
+}
+
+.banking-pay-table {
+  overflow-x: auto;
+}
+
+.banking-pay-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.banking-pay-table th,
+.banking-pay-table td {
+  padding: 10px 12px 10px 0;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  vertical-align: top;
+  color: var(--text-primary);
+}
+
+.banking-pay-table th {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.banking-pay-table td:first-child {
+  white-space: nowrap;
+}
+
+.banking-pay-table .num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.banking-pay-table small {
+  display: block;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 640px) {
+  .banking-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .banking-tab {
+    flex-shrink: 0;
+  }
+
+  /* Each payment becomes a short block, so the amount and Undo stay in view. */
+  .banking-pay-table table,
+  .banking-pay-table tbody {
+    display: block;
+  }
+
+  .banking-pay-table thead {
+    display: none;
+  }
+
+  .banking-pay-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .banking-pay-table td {
+    grid-column: 1;
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+  }
+
+  .banking-pay-table td:nth-child(2) {
+    grid-row: 1;
+    font-size: 14px;
+  }
+
+  .banking-pay-table td.num {
+    grid-area: 1 / 2;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .banking-pay-table td:last-child {
+    grid-area: 2 / 2 / span 3;
+    align-self: end;
+    justify-self: end;
+  }
+}

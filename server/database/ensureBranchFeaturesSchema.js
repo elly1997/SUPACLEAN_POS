@@ -14,13 +14,13 @@ const DEFAULTS = {
   collection: [
     ['new_order', true], ['collection', true], ['customers', true],
     ['price_list_view', true], ['cash_management', true], ['reports_basic', true],
-    ['order_processing', false], ['expenses', false], ['bank_deposits', false],
+    ['order_processing', false], ['expenses', false], ['bank_expenses', false], ['bank_deposits', false],
     ['service_management', false], ['cleaning_services', false], ['payroll', false],
   ],
   workshop: [
     ['new_order', true], ['collection', true], ['customers', true],
     ['price_list_view', true], ['cash_management', true], ['reports_basic', true],
-    ['order_processing', true], ['expenses', true], ['bank_deposits', true],
+    ['order_processing', true], ['expenses', true], ['bank_expenses', false], ['bank_deposits', true],
     ['service_management', true], ['cleaning_services', false], ['payroll', true],
   ],
 };

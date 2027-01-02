@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Pencil, ReceiptText, Trash2 } from 'lucide-react';
-import { getExpenses, createExpense, updateExpense, deleteExpense, getActiveBankAccounts, getMyBankBalances, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory } from '../api/api';
+import { getExpenses, createExpense, updateExpense, deleteExpense, getActiveBankAccounts, getMyBankBalances, getPayrollEmployeesForAdvances, recalculateDailyCashForDate, getExpenseCategories, createExpenseCategory, getBranchFeatures } from '../api/api';
 import { useToast } from '../hooks/useToast';
 import { useAuth } from '../contexts/AuthContext';
 import { voidOrRequestExpenseDeletion } from '../utils/expenseDelete';
+import { sendBankPayment } from '../utils/bankPayment';
 import { useBusinessDay } from '../contexts/BusinessDayContext';
 import useHorizontalScrollRegion from '../hooks/useHorizontalScrollRegion';
 import Loader from '../components/Loader';
@@ -35,9 +36,18 @@ const PAYMENT_SOURCES = [
 
 const Expenses = () => {
   const { showToast, ToastContainer } = useToast();
-  const { hasPermission, selectedBranchId, isAdmin } = useAuth();
+  const { hasPermission, selectedBranchId, isAdmin, user } = useAuth();
   const { workingDate, isCatchUpMode } = useBusinessDay();
   const canManageCash = hasPermission?.('canManageCash') ?? false;
+  // Admins always can; a manager only when an admin switched it on for the branch.
+  const [bankAllowed, setBankAllowed] = useState(false);
+  const canPayFromBank = isAdmin || bankAllowed;
+  useEffect(() => {
+    if (isAdmin || user?.role !== 'manager' || !user?.branchId) return;
+    getBranchFeatures(user.branchId)
+      .then((res) => setBankAllowed((res.data || []).some((f) => f.feature_key === 'bank_expenses' && Boolean(f.is_enabled))))
+      .catch(() => setBankAllowed(false));
+  }, [isAdmin, user?.role, user?.branchId]);
   const [expenses, setExpenses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
@@ -252,10 +262,12 @@ const Expenses = () => {
     setSavingExpense(true);
     try {
       if (editingId) {
-        const res = await updateExpense(editingId, {
+        const res = await sendBankPayment((extra) => updateExpense(editingId, {
           ...formData,
+          ...extra,
           acknowledge_reconciled_day: acknowledgeReconciledDay
-        });
+        }));
+        if (!res) return;
         const days = res?.data?.reconciled_days_refreshed;
         if (Array.isArray(days) && days.length) {
           showToast('Expense updated; reconciled daily summary was recalculated for the affected date(s).', 'success');
@@ -263,8 +275,9 @@ const Expenses = () => {
           showToast('Expense updated successfully', 'success');
         }
       } else {
-        const res = await createExpense({
+        const res = await sendBankPayment((extra) => createExpense({
           ...formData,
+          ...extra,
           acknowledge_reconciled_day: acknowledgeReconciledDay,
           created_by: 'Cashier',
           ...(formData.category === 'Bank Deposit' && {
@@ -275,7 +288,8 @@ const Expenses = () => {
           ...(formData.category === 'Salary Advance' && {
             employee_id: Number(formData.employee_id || 0)
           })
-        });
+        }));
+        if (!res) return;
         const data = res?.data;
         if (data?.duplicate_suppressed) {
           showToast('This expense was already saved. A duplicate was not added.', 'info');
@@ -283,6 +297,8 @@ const Expenses = () => {
           showToast('Expense recorded and reconciled daily summary was recalculated for that date.', 'success');
         } else if (data?.daily_closing_locked) {
           showToast('Expense recorded. That day is already reconciled — daily closing was not changed automatically.', 'warning');
+        } else if (formData.payment_source === 'bank') {
+          showToast('Expense saved and taken off the bank balance.', 'success');
         } else {
           showToast('Expense added. Daily closing for that date is updating in the background.', 'success');
         }
@@ -532,7 +548,8 @@ const Expenses = () => {
                   setFormData({
                     ...formData,
                     category: cat,
-                    ...(cat === 'Bank Deposit' && { payment_source: 'cash' })
+                    ...((cat === 'Bank Deposit' || (cat === 'Salary Advance' && formData.payment_source === 'bank'))
+                      && { payment_source: 'cash', bank_account_id: '' })
                   });
                 }}
                   required
@@ -611,7 +628,11 @@ const Expenses = () => {
                   }
                   required
                 >
-                  {PAYMENT_SOURCES.map(source => (
+                  {PAYMENT_SOURCES.filter((source) => (
+                    source.value !== 'bank'
+                    || formData.payment_source === 'bank'
+                    || (canPayFromBank && formData.category !== 'Salary Advance')
+                  )).map(source => (
                     <option key={source.value} value={source.value}>{source.label}</option>
                   ))}
                 </select>
@@ -803,9 +824,7 @@ const Expenses = () => {
                       <span className="category-badge">{expense.category}</span>
                     </td>
                     <td className="bank-cell">
-                      {expense.category === 'Bank Deposit'
-                        ? (expense.bank_account_name || expense.deposit_bank_name || '-')
-                        : '-'}
+                      {expense.bank_account_name || expense.deposit_bank_name || '-'}
                     </td>
                     <td className="amount-cell">
                       <strong>TSh {parseFloat(expense.amount).toLocaleString()}</strong>

@@ -131,12 +131,14 @@ async function ensure() {
       []
     );
 
+    // Older months were paid before bank tracking began. From December 2026 a month is closed
+    // by choosing the bank account that paid it, so it must never close by itself.
     try {
       await db.run(
         `INSERT INTO payroll_periods (month_key, status, completed_on, closed_at)
          SELECT month_key, 'closed', NULL, MAX(computed_at)
          FROM payroll_monthly
-         WHERE month_key < to_char(CURRENT_DATE, 'YYYY-MM')
+         WHERE month_key < LEAST(to_char(CURRENT_DATE, 'YYYY-MM'), '2026-12')
          GROUP BY month_key
          ON CONFLICT (month_key) DO NOTHING`,
         []

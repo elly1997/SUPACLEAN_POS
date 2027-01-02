@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { getExpenseInsight, setExpenseClass } from '../../api/api';
 import { Button, StatusBadge } from '../../components/ui';
 import {
-  CHART_COLORS, Chart, Delta, Kpi, MonthPicker, Panel, ReportBody, TableScroll,
+  Delta, Kpi, MonthPicker, Panel, ReportBody, TableScroll,
   exportCSV, formatPct, formatShort, formatTSh, monthLabel, useReport,
 } from './shared';
+import ExpenseStatement from './ExpenseStatement';
+import ExpenseTrend from './ExpenseTrend';
 
 const CLASSES = [
   { key: 'pause', label: 'Pause', hint: 'Can stop for now without affecting service.' },
@@ -19,7 +21,15 @@ const TRENDS = {
   steady: { label: 'Normal', tone: 'neutral' },
 };
 
-function SavingsPlanner({ data, isAdmin, onClassChange, saving }) {
+function ExpenseLink({ c, onOpen }) {
+  return (
+    <button type="button" className="reports-inline-link" title={`View the ${c.category} statement`} onClick={() => onOpen(c.key)}>
+      {c.category}
+    </button>
+  );
+}
+
+function SavingsPlanner({ data, isAdmin, onClassChange, saving, onOpen }) {
   const [cut, setCut] = useState(20);
   // One-off costs have no typical month, so they never inflate the monthly saving.
   const savingFor = (c) => (c.class === 'pause' ? c.typical_month : c.class === 'reduce' ? (c.typical_month * cut) / 100 : 0);
@@ -30,7 +40,7 @@ function SavingsPlanner({ data, isAdmin, onClassChange, saving }) {
   return (
     <Panel
       title="What to cut when containing costs"
-      lead="Savings are worked out from a typical month: the average of the three months before the one selected."
+      lead="Savings are worked out from a typical month: the average of the three months before the one selected. Click an expense to see its statement."
     >
       <div className="insight-planner">
         <div>
@@ -64,7 +74,7 @@ function SavingsPlanner({ data, isAdmin, onClassChange, saving }) {
               <tbody>
                 {items.map((c) => (
                   <tr key={c.key}>
-                    <td>{c.category}</td>
+                    <td><ExpenseLink c={c} onOpen={onOpen} /></td>
                     <td className="num">{c.typical_month ? formatTSh(c.typical_month) : '—'}</td>
                     <td className="num">{formatTSh(c.amount)}</td>
                     <td className="num">{savingFor(c) > 0 ? <strong>{formatTSh(savingFor(c))}</strong> : '—'}</td>
@@ -99,6 +109,28 @@ function SavingsPlanner({ data, isAdmin, onClassChange, saving }) {
 export default function ExpenseReport({ month, onMonthChange, scopeLabel, isAdmin, showToast }) {
   const [saving, setSaving] = useState(false);
   const report = useReport(() => getExpenseInsight(month), month);
+  const statementRef = useRef(null);
+  const [statement, setStatement] = useState({ category: '', month: null });
+  const statementMonth = statement.month || month;
+
+  const goToStatement = () => {
+    const el = statementRef.current;
+    if (!el) return;
+    // Stop below the sticky report tabs, which wrap onto two lines on tablets.
+    const tabs = document.querySelector('.reports-tabs-wrap')?.offsetHeight || 0;
+    const main = document.querySelector('.main-content');
+    const offset = main ? parseFloat(getComputedStyle(main).paddingTop) || 0 : 0;
+    el.style.scrollMarginTop = `${tabs + offset + 16}px`;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const openStatement = (category) => {
+    setStatement({ category, month: null });
+    goToStatement();
+  };
+  const changeMonth = (next) => {
+    setStatement((st) => ({ ...st, month: null }));
+    onMonthChange(next);
+  };
 
   const changeClass = async (category, cls) => {
     setSaving(true);
@@ -115,7 +147,8 @@ export default function ExpenseReport({ month, onMonthChange, scopeLabel, isAdmi
   return (
     <>
       <div className="reports-filter-bar insight-toolbar">
-        <MonthPicker month={month} onChange={onMonthChange} />
+        <MonthPicker month={month} onChange={changeMonth} />
+        <Button size="sm" onClick={goToStatement}>Expense statement</Button>
       </div>
       <ReportBody report={report} name="expenses report">
         {(data) => {
@@ -132,7 +165,28 @@ export default function ExpenseReport({ month, onMonthChange, scopeLabel, isAdmi
           const bankInOther = data.other_items.filter((o) => /\bbank\b/i.test(o.item));
           const bankInOtherTotal = bankInOther.reduce((s, o) => s + o.amount, 0);
 
-          if (spent.length === 0) return <p className="reports-empty-inline">No expenses recorded for {monthLabel(data.month)}.</p>;
+          const trend = data.history && <ExpenseTrend history={data.history} scopeLabel={scopeLabel} onOpen={openStatement} />;
+          const statementPanel = (
+            <ExpenseStatement
+              innerRef={statementRef}
+              categories={data.history?.categories || data.categories}
+              months={data.history?.months || []}
+              category={statement.category}
+              month={statementMonth}
+              onChange={setStatement}
+              scopeLabel={scopeLabel}
+            />
+          );
+
+          if (spent.length === 0) {
+            return (
+              <>
+                <p className="reports-empty-inline">No expenses recorded for {monthLabel(data.month)}.</p>
+                {trend}
+                {statementPanel}
+              </>
+            );
+          }
 
           return (
             <>
@@ -176,34 +230,22 @@ export default function ExpenseReport({ month, onMonthChange, scopeLabel, isAdmi
                 >
                   <div className="insight-flags">
                     {flagged.map((c) => (
-                      <div key={c.key} className="insight-flag">
+                      <button type="button" key={c.key} className="insight-flag" title={`View the ${c.category} statement`} onClick={() => openStatement(c.key)}>
                         <span>{c.category}</span>
                         <strong>+{formatShort(c.change)}</strong>
                         <small>
                           {formatTSh(c.amount)} this month,{' '}
                           {c.trend === 'new' ? 'nothing normally' : `normally ${formatTSh(c.baseline)}`}
                         </small>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 </Panel>
               )}
 
-              <Panel title="Expenses against money received">
-                <Chart
-                  label="Expenses and money received by month"
-                  data={data.monthly}
-                  xKey="month"
-                  xFormat={monthLabel}
-                  valueFormat={formatTSh}
-                  series={[
-                    { key: 'revenue', name: 'Money received', color: CHART_COLORS.good },
-                    { key: 'expenses', name: 'Expenses', color: CHART_COLORS.bad },
-                  ]}
-                />
-              </Panel>
+              {trend}
 
-              <SavingsPlanner data={data} isAdmin={isAdmin} onClassChange={changeClass} saving={saving || report.loading} />
+              <SavingsPlanner data={data} isAdmin={isAdmin} onClassChange={changeClass} saving={saving || report.loading} onOpen={openStatement} />
 
               <Panel
                 title={`All expenses in ${monthLabel(data.month)}`}
@@ -237,7 +279,7 @@ export default function ExpenseReport({ month, onMonthChange, scopeLabel, isAdmi
                   <tbody>
                     {spent.map((c) => (
                       <tr key={c.key}>
-                        <td>{c.category}</td>
+                        <td><ExpenseLink c={c} onOpen={openStatement} /></td>
                         <td><StatusBadge tone={TRENDS[c.trend].tone}>{TRENDS[c.trend].label}</StatusBadge></td>
                         <td className="num">{c.entries}</td>
                         <td className="num"><strong>{formatTSh(c.amount)}</strong></td>
@@ -249,6 +291,8 @@ export default function ExpenseReport({ month, onMonthChange, scopeLabel, isAdmi
                   </tbody>
                 </TableScroll>
               </Panel>
+
+              {statementPanel}
 
               <div className="reports-split-layout insight-split">
                 <Panel title="By branch">

@@ -174,6 +174,40 @@ function query(sql, params = []) {
 }
 
 /**
+ * Runs `fn` with an { all, get, run } object whose queries share one transaction:
+ * everything is saved together, or nothing is when `fn` throws.
+ */
+async function withTransaction(fn) {
+  const client = await dbPool.connect();
+  const exec = (sql, params = []) => {
+    const converted = convertQuery(sql, params);
+    return client.query(converted.query, converted.params);
+  };
+  const tx = {
+    all: async (sql, params) => (await exec(sql, params)).rows,
+    get: async (sql, params) => (await exec(sql, params)).rows[0] || null,
+    run: async (sql, params) => {
+      const result = await exec(sql, params);
+      const row = result.rows?.[0] || null;
+      return { lastID: row?.id ?? null, changes: result.rowCount || 0, row };
+    },
+  };
+  let broken;
+  try {
+    await client.query('BEGIN');
+    const out = await fn(tx);
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    // A connection that cannot roll back must not go back into the pool.
+    await client.query('ROLLBACK').catch((rollbackErr) => { broken = rollbackErr; });
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}
+
+/**
  * Get the pool instance (for advanced use)
  * @returns {Pool} PostgreSQL pool instance
  */
@@ -186,6 +220,7 @@ const postgresQuery = {
   get,
   run,
   query,
+  withTransaction,
   getPool,
   convertQuery,
   pool: dbPool

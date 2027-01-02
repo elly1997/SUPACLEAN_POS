@@ -46,14 +46,14 @@ function monthsEndingAt(month, count) {
 const branchKey = (id) => (id == null ? 'none' : String(id));
 
 /** Returns a getter that creates one accumulator per branch on first use. */
-function branchAccumulator(branchNames, create) {
+function branchAccumulator(branchNames, create, noBranchName = 'No branch recorded') {
   const map = new Map();
   const get = (id) => {
     const key = branchKey(id);
     if (!map.has(key)) {
       map.set(key, {
         branch_id: id ?? null,
-        branch_name: id == null ? 'No branch recorded' : branchNames[key] || `Branch ${id}`,
+        branch_name: id == null ? noBranchName : branchNames[key] || `Branch ${id}`,
         ...create(),
       });
     }
@@ -380,7 +380,7 @@ function buildExpenseReport({ today, month, months, rows, money, otherItems, ove
   const perBaselineMonth = (v) => (baselineMonths.length ? v / baselineMonths.length : 0);
 
   const categories = new Map();
-  const branches = branchAccumulator(branchNames, () => ({ amount: 0, baseline: 0, revenue: 0, top: new Map() }));
+  const branches = branchAccumulator(branchNames, () => ({ amount: 0, baseline: 0, revenue: 0, top: new Map() }), 'Company-wide');
   const monthly = new Map(months.map((m) => [m, { month: m, expenses: 0, revenue: 0 }]));
   const totals = { amount: 0, baseline: 0, revenue: 0, revenue_baseline: 0, excluded: 0 };
 

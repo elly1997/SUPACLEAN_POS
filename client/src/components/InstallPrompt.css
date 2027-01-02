@@ -22,6 +22,8 @@
 }
 
 .install-prompt__install {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 6px 14px;
   font-size: 13px;
   font-weight: 700;
@@ -40,6 +42,14 @@
   line-height: 1;
   cursor: pointer;
   padding: 0 2px;
+}
+
+/* Phones: sit above the bottom menu instead of covering it. */
+@media (max-width: 767px) {
+  .install-prompt {
+    bottom: calc(var(--bottom-tabs-height, 56px) + env(safe-area-inset-bottom, 0px) + 12px);
+    width: max-content;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

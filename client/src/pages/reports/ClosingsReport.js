@@ -224,7 +224,7 @@ export default function ClosingsReport({ withDeposits, isAdmin, scopeLabel, show
 
               <Panel
                 title={monthly ? 'Closings by month' : 'Closings by day'}
-                lead={`${dayLabel(period.start)} – ${dayLabel(period.end)} ${period.end.slice(0, 4)}. Only reconciled closings are counted, so figures can be lower than in the other reports. ${monthly ? 'Open a month to see its days.' : 'Open a day to see its branches.'}`}
+                lead={`${dayLabel(period.start)} – ${dayLabel(period.end)} ${period.end.slice(0, 4)}. Only reconciled closings are counted, so figures can be lower than in the other reports. Company-wide bank payments such as payroll belong to no branch and are left out. ${monthly ? 'Open a month to see its days.' : 'Open a day to see its branches.'}`}
                 actions={
                   <Button
                     size="sm"

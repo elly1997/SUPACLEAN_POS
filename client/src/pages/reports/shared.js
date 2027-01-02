@@ -69,6 +69,16 @@ const presetRanges = () => {
   ];
 };
 
+/** Excel download. The spreadsheet library loads only when someone exports. */
+export async function exportExcel(rows, columns, filename, branchLabel) {
+  if (!rows || rows.length === 0) return;
+  const { exportToExcel } = await import('../../utils/exportUtils');
+  const title = String(filename || 'report').replace(/\.xlsx$/i, '');
+  await exportToExcel(title, columns.map((c) => (typeof c === 'string' ? { key: c, label: c } : c)), rows, {
+    branchName: branchLabel,
+  });
+}
+
 export const exportCSV = (rows, columns, filename, branchLabel) => {
   if (!rows || rows.length === 0) return;
   const headers = columns.map((c) => (typeof c === 'string' ? c : c.label)).join(',');

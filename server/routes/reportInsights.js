@@ -16,6 +16,8 @@ const { getBusinessTodayYmd } = require('../utils/businessDate');
 const { sqlOperatingExpensesOnly } = require('../utils/operatingExpenses');
 const { fetchMonthlyTarget } = require('../utils/monthlyTarget');
 const insights = require('../utils/reportInsights');
+const { buildPerformanceReport, RECORD_MONTHS } = require('../utils/performanceReport');
+const { buildExpenseHistory, buildExpenseStatement, pageExpenseStatement } = require('../utils/expenseHistory');
 
 const TREND_MONTHS = 6;
 const FLOW_WEEKS = 12;
@@ -456,9 +458,10 @@ router.get(
     const end = month === insights.monthOf(today) ? today : insights.monthEnd(month);
     const f = getBranchFilter(req, 'e');
 
-    const [rows, money, otherItems, overrides, branchNames] = await Promise.all([
-      fetchExpenses(req, start, end),
-      fetchMoney(req, start, end),
+    // One pass over all history serves both this month's report and the trend chart.
+    const [allRows, allMoney, otherItems, overrides, branchNames] = await Promise.all([
+      fetchExpenses(req, '0000-01-01', today),
+      fetchMoney(req, '2000-01-01', today),
       db.all(
         `SELECT COALESCE(NULLIF(TRIM(REGEXP_REPLACE(LOWER(e.description), '[[:space:]]+', ' ', 'g')), ''), 'no description') AS item,
                 COUNT(*)::int AS entries, SUM(e.amount) AS amount
@@ -472,9 +475,58 @@ router.get(
       getBranchNames(),
     ]);
 
-    res.json(
-      insights.buildExpenseReport({ today, month, months, rows, money, otherItems, overrides, branchNames })
-    );
+    const inRange = (r) => r.day >= start && r.day <= end;
+    res.json({
+      ...insights.buildExpenseReport({
+        today, month, months, rows: allRows.filter(inRange), money: allMoney.filter(inRange), otherItems, overrides, branchNames,
+      }),
+      history: buildExpenseHistory({ today, rows: allRows, money: allMoney, overrides }),
+    });
+  })
+);
+
+/** Matches insights.categoryKey. */
+const CATEGORY_KEY_SQL = "COALESCE(NULLIF(LOWER(TRIM(REGEXP_REPLACE(COALESCE(e.category, ''), '[[:space:]]+', ' ', 'g'))), ''), 'uncategorised')";
+
+/** One page of an expense statement. month=all covers every month; all=1 returns every matching line for Excel. */
+router.get(
+  '/expense-insight/statement',
+  ...canView,
+  requirePermission('canManageExpenses'),
+  handle('expense statement', async (req, res) => {
+    const today = getBusinessTodayYmd();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    if (!category || category.length > 120) return res.status(400).json({ error: 'Choose an expense' });
+    const allMonths = req.query.month === 'all';
+    const month = allMonths ? null : resolveMonth(req.query.month, today);
+    const end = allMonths || month === insights.monthOf(today) ? today : insights.monthEnd(month);
+    const f = getBranchFilter(req, 'e');
+    const [rows, branchNames] = await Promise.all([
+      db.all(
+        `SELECT e.id, e.date, e.category, e.amount, e.description, e.payment_source, e.created_by, e.receipt_number,
+                e.deposit_reference_number, e.branch_id, a.name AS account_name,
+                (SELECT emp.full_name FROM salary_advances sa JOIN employees emp ON emp.id = sa.employee_id
+                 WHERE sa.source_expense_id = e.id LIMIT 1) AS employee_name,
+                EXISTS (SELECT 1 FROM daily_cash_summaries d
+                        WHERE d.branch_id = e.branch_id AND d.date = e.date::date AND d.is_reconciled) AS is_reconciled
+         FROM expenses e
+         LEFT JOIN bank_accounts a ON a.id = e.bank_account_id
+         WHERE e.date <= ? ${allMonths ? '' : 'AND e.date >= ?'} AND ${CATEGORY_KEY_SQL} = ?
+           ${sqlOperatingExpensesOnly()} ${f.clause}
+         ORDER BY e.date, e.created_at, e.id`,
+        [end, ...(allMonths ? [] : [`${month}-01`]), insights.categoryKey(category), ...f.params]
+      ),
+      getBranchNames(),
+    ]);
+    const statement = buildExpenseStatement({ today, month, category, rows, branchNames });
+    return res.json(pageExpenseStatement(statement, {
+      branch: typeof req.query.branch === 'string' ? req.query.branch : '',
+      q: typeof req.query.q === 'string' ? req.query.q.slice(0, 80) : '',
+      reconciledOnly: req.query.reconciled === '1',
+      offset: req.query.offset,
+      limit: req.query.limit,
+      all: req.query.all === '1',
+    }));
   })
 );
 
@@ -547,5 +599,106 @@ router.get(
     );
   })
 );
+
+/* ------------------------------------------------------------ Performance */
+
+/** Manager scorecard and records. Always covers every branch, whichever one is selected. */
+router.get('/performance', requireRole('admin'), handle('performance', async (req, res) => {
+  const allBranches = { user: { role: 'admin' }, effectiveBranchId: null };
+  const today = getBusinessTodayYmd();
+  const month = resolveMonth(req.query.month, today);
+  const months = insights.monthsEndingAt(month, RECORD_MONTHS);
+  const isCurrent = month === insights.monthOf(today);
+  const from = `${months[0]}-01`;
+  const start = `${month}-01`;
+  const end = isCurrent ? today : insights.monthEnd(month);
+  const prevMonth = insights.addMonths(month, -1);
+  const prevEnd = insights.monthEnd(prevMonth);
+  const beforeMonth = insights.addMonths(month, -2);
+  const cutoffDay = isCurrent ? Number(today.slice(8, 10)) : 31;
+
+  const [
+    deposits, firstDeposits, sales, stock, retention, bankLike, unpaidCollected, managers, doubleDeposits, money, cashExpenses, branchNames,
+  ] = await Promise.all([
+    db.all(
+      'SELECT d.branch_id, d.date AS day, SUM(d.amount) AS amount FROM bank_deposits d WHERE d.date BETWEEN ? AND ? GROUP BY 1, 2',
+      [from, end]
+    ),
+    db.all('SELECT d.branch_id, MIN(d.date) AS day FROM bank_deposits d WHERE d.amount > 0 GROUP BY 1'),
+    db.all(
+      `SELECT o.branch_id, o.order_date::date::text AS day, SUM(o.total_amount) AS amount
+       FROM orders o WHERE ${ACTIVE_ORDER} AND o.order_date::date BETWEEN ?::date AND ?::date GROUP BY 1, 2`,
+      [from, end]
+    ),
+    db.all(
+      `SELECT o.branch_id,
+              SUM(CASE WHEN o.status <> 'collected' OR COALESCE(o.collected_date, o.order_date)::date > ?::date
+                       THEN o.total_amount ELSE 0 END) AS value,
+              SUM(CASE WHEN o.order_date::date <= ?::date
+                        AND (o.status <> 'collected' OR COALESCE(o.collected_date, o.order_date)::date > ?::date)
+                       THEN o.total_amount ELSE 0 END) AS prev_value
+       FROM orders o WHERE ${ACTIVE_ORDER} AND o.order_date::date <= ?::date GROUP BY 1`,
+      [end, prevEnd, prevEnd, end]
+    ),
+    // Customers are matched within the branch: coming back means coming back to the same manager.
+    db.all(
+      `WITH visits AS (
+         SELECT o.branch_id, o.customer_id, TO_CHAR(o.order_date, 'YYYY-MM') AS m, MIN(EXTRACT(DAY FROM o.order_date))::int AS first_day
+         FROM orders o WHERE ${ACTIVE_ORDER} AND o.order_date::date BETWEEN ?::date AND ?::date GROUP BY 1, 2, 3
+       ), pairs AS (
+         SELECT b.branch_id, b.m AS base_month, (n.customer_id IS NOT NULL AND n.first_day <= ?) AS came_back
+         FROM visits b LEFT JOIN visits n ON n.branch_id = b.branch_id AND n.customer_id = b.customer_id
+           AND n.m = CASE WHEN b.m = ? THEN ? ELSE ? END
+         WHERE b.m IN (?, ?)
+       )
+       SELECT branch_id,
+              COUNT(*) FILTER (WHERE base_month = ?)::int AS base,
+              COUNT(*) FILTER (WHERE base_month = ? AND came_back)::int AS retained,
+              COUNT(*) FILTER (WHERE base_month = ?)::int AS prev_base,
+              COUNT(*) FILTER (WHERE base_month = ? AND came_back)::int AS prev_retained
+       FROM pairs GROUP BY 1`,
+      [
+        `${beforeMonth}-01`, end, cutoffDay, prevMonth, month, prevMonth, prevMonth, beforeMonth,
+        prevMonth, prevMonth, beforeMonth, beforeMonth,
+      ]
+    ),
+    db.all(
+      `SELECT e.branch_id, SUM(e.amount) AS amount FROM expenses e
+       WHERE e.date BETWEEN ? AND ? ${sqlOperatingExpensesOnly()}
+         AND COALESCE(e.payment_source, 'cash') = 'cash'
+         AND e.description ~* '\\mbank\\M' AND e.description !~* '(charge|fee|statement|loan)'
+       GROUP BY 1`,
+      [start, end]
+    ),
+    db.all(
+      `SELECT o.branch_id, SUM(GREATEST(o.total_amount - COALESCE(o.paid_amount, 0), 0)) AS amount
+       FROM orders o WHERE ${ACTIVE_ORDER} AND o.status = 'collected'
+         AND COALESCE(o.collected_date, o.order_date)::date BETWEEN ?::date AND ?::date GROUP BY 1`,
+      [start, end]
+    ),
+    db.all(
+      `SELECT u.branch_id, STRING_AGG(COALESCE(NULLIF(TRIM(u.full_name), ''), u.username), ', ' ORDER BY u.id) AS names
+       FROM users u WHERE u.role = 'manager' AND u.is_active = TRUE AND u.branch_id IS NOT NULL GROUP BY 1`
+    ),
+    // The same amount for the same day saved again within two minutes is most likely a double tap.
+    db.all(
+      `SELECT d.branch_id, SUBSTR(d.date, 1, 7) AS month, SUM(d.amount) AS amount
+       FROM bank_deposits d
+       WHERE d.date BETWEEN ? AND ? AND EXISTS (
+         SELECT 1 FROM bank_deposits x
+         WHERE x.branch_id = d.branch_id AND x.date = d.date AND x.amount = d.amount AND x.id < d.id
+           AND d.created_at - x.created_at < INTERVAL '2 minutes')
+       GROUP BY 1, 2`,
+      [`${prevMonth}-01`, end]
+    ),
+    fetchMoney(allBranches, from, end),
+    fetchExpenses(allBranches, `${prevMonth}-01`, end, { cashOnly: true }),
+    getBranchNames(),
+  ]);
+
+  res.json(buildPerformanceReport({
+    today, month, months, deposits, money, sales, cashExpenses, retention, stock, firstDeposits, bankLike, unpaidCollected, doubleDeposits, managers, branchNames,
+  }));
+}));
 
 module.exports = router;

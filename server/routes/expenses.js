@@ -16,6 +16,25 @@ const {
   postExpensePayment,
   removeExpenseLedgerPosts,
 } = require('../utils/bankingLedger');
+const {
+  canPayFromBank,
+  checkBankPayment,
+  isPayrollPayment,
+  payFromBank,
+  syncBankExpenseTotal,
+} = require('../utils/bankPayments');
+
+const BANK_NOT_ALLOWED = {
+  error: 'Only an admin can record payments from a bank account. An admin can allow your branch under Branches → Privileges.',
+  code: 'bank_not_allowed',
+};
+const ADVANCE_IS_CASH = { error: 'Salary advances are paid in cash. Choose Cash in Hand.' };
+const PAYROLL_LOCKED = {
+  error: 'This is a payroll payment. Reopen the month under Payroll to change or remove it.',
+  code: 'payroll_payment',
+};
+const isYes = (v) => v === true || v === 'true';
+const actorOf = (req) => req.user?.fullName || req.user?.username || 'User';
 
 const IDEMPOTENCY_ROUTE_EXPENSE_CREATE = 'POST /expenses';
 
@@ -93,13 +112,13 @@ function isSalaryAdvanceCategory(category) {
   return String(category || '').trim().toLowerCase() === 'salary advance';
 }
 
-async function upsertLinkedSalaryAdvance({ expenseId, employeeId, date, amount, notes, req }) {
+async function upsertLinkedSalaryAdvance({ expenseId, employeeId, date, amount, notes, req }, conn = db) {
   if (!expenseId) return;
-  const existing = await db.get('SELECT id FROM salary_advances WHERE source_expense_id = $1', [expenseId]);
+  const existing = await conn.get('SELECT id FROM salary_advances WHERE source_expense_id = $1', [expenseId]);
   if (!employeeId) {
     throw new Error('employee_id is required for Salary Advance expense category');
   }
-  const employee = await db.get(
+  const employee = await conn.get(
     'SELECT id FROM employees WHERE id = $1 AND is_active = TRUE',
     [Number(employeeId)]
   );
@@ -107,7 +126,7 @@ async function upsertLinkedSalaryAdvance({ expenseId, employeeId, date, amount, 
     throw new Error('Selected employee is not active');
   }
   if (existing) {
-    await db.run(
+    await conn.run(
       `UPDATE salary_advances
        SET employee_id = $1, advance_date = $2, amount = $3, notes = $4, branch_id = NULL
        WHERE source_expense_id = $5`,
@@ -115,7 +134,7 @@ async function upsertLinkedSalaryAdvance({ expenseId, employeeId, date, amount, 
     );
     return;
   }
-  await db.run(
+  await conn.run(
     `INSERT INTO salary_advances (employee_id, advance_date, amount, notes, branch_id, created_by, source_expense_id)
      VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [
@@ -130,9 +149,9 @@ async function upsertLinkedSalaryAdvance({ expenseId, employeeId, date, amount, 
   );
 }
 
-async function removeLinkedSalaryAdvance(expenseId) {
+async function removeLinkedSalaryAdvance(expenseId, conn = db) {
   if (!expenseId) return;
-  await db.run('DELETE FROM salary_advances WHERE source_expense_id = $1', [expenseId]);
+  await conn.run('DELETE FROM salary_advances WHERE source_expense_id = $1', [expenseId]);
 }
 
 /** Built-in categories (Salary Advance has special handling). Bank deposits are recorded under Cash Management → Bank deposits, not here. */
@@ -386,6 +405,16 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
     return res.status(400).json({ error: 'employee_id is required when category is Salary Advance' });
   }
 
+  const paidFromBank = payment_source === 'bank';
+  if (paidFromBank) {
+    if (isSalaryAdvanceCategory(category)) return res.status(400).json(ADVANCE_IS_CASH);
+    try {
+      if (!(await canPayFromBank(req.user))) return res.status(403).json(BANK_NOT_ALLOWED);
+    } catch (err) {
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
   // Non-admins cannot pick an M-Pesa wallet — always use the one assigned to their branch.
   let resolvedBankAccountId =
     bank_account_id != null && bank_account_id !== '' ? Number(bank_account_id) : null;
@@ -488,7 +517,8 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
 
     const bankDepositId = null;
 
-    if (await isReconciledDay(expenseDate, branchId) && !wantsReconciledDayAcknowledgement(req)) {
+    // A bank payment never touches the cash drawer, so a locked day does not block it.
+    if (!paidFromBank && await isReconciledDay(expenseDate, branchId) && !wantsReconciledDayAcknowledgement(req)) {
       return res.status(409).json({
         error:
           'This date is already reconciled. Tick “Adjust reconciled day” on the expense form to book on this date and refresh the locked daily summary, or choose another date.',
@@ -496,7 +526,22 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
       });
     }
 
-    const result = await db.run(
+    const result = paidFromBank ? await db.withTransaction(async (tx) => {
+      const payment = await payFromBank(tx, {
+        accountId: resolvedBankAccountId,
+        date: expenseDate,
+        category,
+        amount,
+        branchId,
+        description: description || null,
+        receiptNumber: receipt_number || null,
+        reference: deposit_reference_number || null,
+        createdBy: actorOf(req),
+        allowOverdraw: isYes(req.body.allow_overdraw),
+        onlyBranchId: req.user?.role === 'admin' ? null : branchId,
+      });
+      return { lastID: payment.expense_id };
+    }) : await db.run(
       `INSERT INTO expenses (date, category, amount, payment_source, description, receipt_number, created_by, branch_id, bank_account_id, deposit_reference_number, bank_deposit_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
       [
@@ -536,9 +581,9 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
       [result.lastID]
     );
 
-    // Debit bank / M-Pesa wallet when expense is paid from those sources (P&L still uses expenses row).
+    // Debit the M-Pesa wallet (P&L still uses the expenses row). Bank payments were debited above.
     if (
-      (payment_source === 'bank' || payment_source === 'mpesa') &&
+      payment_source === 'mpesa' &&
       resolvedBankAccountId != null
     ) {
       try {
@@ -569,6 +614,7 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
       await storeIdempotencyResponse(IDEMPOTENCY_ROUTE_EXPENSE_CREATE, idempotencyKey, 201, payload);
     }
     res.status(201).json(payload);
+    if (paidFromBank) return;
 
     // Cash-chain refresh can take longer than the browser timeout. Run it after the
     // response so a slow recalc cannot be mistaken for a failed save and retried.
@@ -582,7 +628,7 @@ router.post('/', requireBranchAccess(), requirePermission('canManageExpenses'), 
       }
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.status ? err.code : undefined });
   }
 });
 
@@ -608,9 +654,27 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
       return res.status(404).json({ error: 'Expense not found' });
     }
 
+    const isAdmin = req.user?.role === 'admin';
+    const wasBank = existing.payment_source === 'bank';
+    const isBank = payment_source === 'bank';
+    const isOtherBranch = existing.branch_id != null
+      ? Number(existing.branch_id) !== Number(req.user?.branchId)
+      : wasBank;
+    if (!isAdmin && isOtherBranch) return res.status(404).json({ error: 'Expense not found' });
+    if (isPayrollPayment(existing)) return res.status(409).json(PAYROLL_LOCKED);
+    if ((wasBank || isBank) && !(await canPayFromBank(req.user))) return res.status(403).json(BANK_NOT_ALLOWED);
+    if (isBank && isSalaryAdvanceCategory(category)) return res.status(400).json(ADVANCE_IS_CASH);
+    if (wasBank && !isBank && existing.branch_id == null) {
+      return res.status(400).json({ error: 'A company-wide payment must stay paid from the bank. Delete it and record it under a branch instead.' });
+    }
+
     const newDate = normalizeExpenseDate(date);
     const oldDate = normalizeExpenseDate(existing.date);
-    const branchId = existing.branch_id != null ? existing.branch_id : (getEffectiveBranchId(req) ?? req.user?.branchId ?? null);
+    const branchId = existing.branch_id != null || wasBank
+      ? existing.branch_id
+      : (getEffectiveBranchId(req) ?? req.user?.branchId ?? null);
+    // Moving between two bank payments leaves the cash drawer alone.
+    const touchesCash = !(wasBank && isBank);
 
     if (!assertNotFutureBusinessDate(newDate, res, 'date')) {
       return;
@@ -618,7 +682,7 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
     
     const oldReconciled = await isReconciledDay(oldDate, branchId);
     const newReconciled = await isReconciledDay(newDate, branchId);
-    if ((oldReconciled || newReconciled) && !wantsReconciledDayAcknowledgement(req)) {
+    if (touchesCash && (oldReconciled || newReconciled) && !wantsReconciledDayAcknowledgement(req)) {
       return res.status(409).json({
         error:
           'This change affects a reconciled day. Tick “Adjust reconciled day” to save and refresh the locked daily summary.',
@@ -662,51 +726,79 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
       resolvedBankAccountId = Number(branchWallet.id);
     }
 
-    const result = await db.run(
-      `UPDATE expenses 
-       SET date = $1, category = $2, amount = $3, payment_source = $4, description = $5, receipt_number = $6,
-           bank_account_id = $7, deposit_reference_number = $8, updated_by = $9, update_reason = $10
-       WHERE id = $11`,
-      [
-        newDate,
-        category,
-        amount,
-        payment_source,
-        description || null,
-        receipt_number || null,
-        resolvedBankAccountId,
-        deposit_reference_number || null,
-        req.user?.fullName || req.user?.username || null,
-        req.body?.update_reason || null,
-        id
-      ]
-    );
-    
-    if (result.changes === 0) {
-      return res.status(404).json({ error: 'Expense not found' });
-    }
-    
-    if (existing.bank_deposit_id) {
-      const accountId = resolvedBankAccountId;
-      const otherName = deposit_bank_name && String(deposit_bank_name).trim() ? String(deposit_bank_name).trim() : null;
-        await db.run(
-        `UPDATE bank_deposits SET date = $1, amount = $2, reference_number = $3, bank_name = $4, bank_account_id = $5, notes = $6 WHERE id = $7`,
-        [newDate, amount, deposit_reference_number || null, otherName, accountId, description || null, existing.bank_deposit_id]
+    // The expense, its linked rows and the account balance change together or not at all.
+    const saved = await db.withTransaction(async (tx) => {
+      await removeExpenseLedgerPosts(Number(id), tx);
+      const bankPayment = isBank
+        ? await checkBankPayment(tx, {
+          accountId: resolvedBankAccountId,
+          date: newDate,
+          amount,
+          allowOverdraw: isYes(req.body.allow_overdraw),
+          onlyBranchId: isAdmin ? null : branchId,
+        })
+        : null;
+      const result = await tx.run(
+        `UPDATE expenses
+         SET date = $1, category = $2, amount = $3, payment_source = $4, description = $5, receipt_number = $6,
+             bank_account_id = $7, deposit_reference_number = $8, updated_by = $9, update_reason = $10
+         WHERE id = $11`,
+        [
+          newDate,
+          category,
+          amount,
+          payment_source,
+          description || null,
+          receipt_number || null,
+          resolvedBankAccountId,
+          deposit_reference_number || null,
+          req.user?.fullName || req.user?.username || null,
+          req.body?.update_reason || null,
+          id
+        ]
       );
-    }
-    if (isSalaryAdvanceCategory(category)) {
-      await upsertLinkedSalaryAdvance({
-        expenseId: Number(id),
-        employeeId: employee_id,
-        date: newDate,
-        amount,
-        notes: description,
-        req
-      });
-    } else if (isSalaryAdvanceCategory(existing.category)) {
-      await removeLinkedSalaryAdvance(Number(id));
-    }
-    
+
+      if (result.changes === 0) return false;
+
+      if (existing.bank_deposit_id) {
+        const accountId = resolvedBankAccountId;
+        const otherName = deposit_bank_name && String(deposit_bank_name).trim() ? String(deposit_bank_name).trim() : null;
+        await tx.run(
+          `UPDATE bank_deposits SET date = $1, amount = $2, reference_number = $3, bank_name = $4, bank_account_id = $5, notes = $6 WHERE id = $7`,
+          [newDate, amount, deposit_reference_number || null, otherName, accountId, description || null, existing.bank_deposit_id]
+        );
+      }
+      if (isSalaryAdvanceCategory(category)) {
+        await upsertLinkedSalaryAdvance({
+          expenseId: Number(id),
+          employeeId: employee_id,
+          date: newDate,
+          amount,
+          notes: description,
+          req
+        }, tx);
+      } else if (isSalaryAdvanceCategory(existing.category)) {
+        await removeLinkedSalaryAdvance(Number(id), tx);
+      }
+      if (bankPayment ? bankPayment.changesBalance : payment_source === 'mpesa' && resolvedBankAccountId != null) {
+        await postExpensePayment({
+          expenseId: Number(id),
+          accountId: resolvedBankAccountId,
+          branchId,
+          date: newDate,
+          amount,
+          description: `${category}${description ? ` — ${description}` : ''}`,
+          referenceNumber: deposit_reference_number || null,
+          createdBy: actorOf(req),
+        }, tx);
+      }
+      if (!touchesCash) {
+        for (const day of new Set([oldDate, newDate])) await syncBankExpenseTotal(tx, day, branchId);
+      }
+      return true;
+    });
+    if (!saved) return res.status(404).json({ error: 'Expense not found' });
+
     const expense = await db.get(
       `SELECT e.*, b.name as bank_account_name, d.bank_name as deposit_bank_name,
           sa.employee_id as salary_advance_employee_id, emp.full_name as salary_advance_employee_name
@@ -719,34 +811,14 @@ router.put('/:id', requireBranchAccess(), requirePermission('canManageExpenses')
       [id]
     );
 
-    try {
-      await removeExpenseLedgerPosts(Number(id));
-      if (
-        (payment_source === 'bank' || payment_source === 'mpesa') &&
-        resolvedBankAccountId != null
-      ) {
-        await postExpensePayment({
-          expenseId: Number(id),
-          accountId: resolvedBankAccountId,
-          branchId,
-          date: newDate,
-          amount,
-          description: `${category}${description ? ` — ${description}` : ''}`,
-          createdBy: req.user?.fullName || req.user?.username || null,
-        });
-      }
-    } catch (ledgerErr) {
-      console.error('[expenses] banking ledger update failed:', ledgerErr.message);
-    }
-
     await writeExpenseAudit('update', Number(id), existing, expense, req.body?.update_reason || null, req);
-    const closingRefresh = await refreshDailyClosingForExpenseDates(branchId, oldDate, newDate);
+    const closingRefresh = touchesCash ? await refreshDailyClosingForExpenseDates(branchId, oldDate, newDate) : {};
     res.json({
       ...expense,
       reconciled_days_refreshed: closingRefresh.reconciledDaysForced || []
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.status ? err.code : undefined });
   }
 });
 
@@ -760,9 +832,11 @@ async function voidExpenseCore({ id, voidReason, actorName, acknowledgeReconcile
   if (!existing) {
     return { status: 404, body: { error: 'Expense not found' } };
   }
+  if (isPayrollPayment(existing)) return { status: 409, body: PAYROLL_LOCKED };
+  const isBank = existing.payment_source === 'bank';
   const delDate = normalizeExpenseDate(existing.date);
-  const branchId = existing.branch_id != null ? existing.branch_id : branchFallback;
-  if ((await isReconciledDay(delDate, branchId)) && !acknowledgeReconciledDay) {
+  const branchId = existing.branch_id != null || isBank ? existing.branch_id : branchFallback;
+  if (!isBank && (await isReconciledDay(delDate, branchId)) && !acknowledgeReconciledDay) {
     return {
       status: 409,
       body: {
@@ -773,25 +847,25 @@ async function voidExpenseCore({ id, voidReason, actorName, acknowledgeReconcile
     };
   }
   const actor = actorName || 'User';
-  const result = await db.run(
-    `UPDATE expenses
-     SET is_voided = TRUE, void_reason = $1, voided_by = $2, voided_at = CURRENT_TIMESTAMP, updated_by = $2, update_reason = $1
-     WHERE id = $3`,
-    [voidReason || 'Voided by user', actor, id]
-  );
-  if (result.changes === 0) {
+  // Voiding also puts the money back into the account it was paid from.
+  const voided = await db.withTransaction(async (tx) => {
+    const result = await tx.run(
+      `UPDATE expenses
+       SET is_voided = TRUE, void_reason = $1, voided_by = $2, voided_at = CURRENT_TIMESTAMP, updated_by = $2, update_reason = $1
+       WHERE id = $3 AND COALESCE(is_voided, FALSE) = FALSE`,
+      [voidReason || 'Voided by user', actor, id]
+    );
+    if (result.changes === 0) return false;
+    if (isSalaryAdvanceCategory(existing.category)) await removeLinkedSalaryAdvance(Number(id), tx);
+    await removeExpenseLedgerPosts(Number(id), tx);
+    if (isBank) await syncBankExpenseTotal(tx, delDate, branchId);
+    return true;
+  });
+  if (!voided) {
     return { status: 404, body: { error: 'Expense not found' } };
   }
-  if (isSalaryAdvanceCategory(existing.category)) {
-    await removeLinkedSalaryAdvance(Number(id));
-  }
-  try {
-    await removeExpenseLedgerPosts(Number(id));
-  } catch (ledgerErr) {
-    console.error('[expenses] banking ledger void cleanup failed:', ledgerErr.message);
-  }
   await writeExpenseAudit('void', Number(id), existing, null, voidReason || null, { user: { fullName: actor } });
-  const closingRefresh = await refreshDailyClosingForExpenseDates(branchId, delDate);
+  const closingRefresh = isBank ? {} : await refreshDailyClosingForExpenseDates(branchId, delDate);
   return {
     status: 200,
     body: {
@@ -852,3 +926,4 @@ router.delete('/:id', requireBranchAccess(), requirePermission('canManageExpense
 
 module.exports = router;
 module.exports.voidExpenseCore = voidExpenseCore;
+module.exports.BUILTIN_EXPENSE_CATEGORIES = BUILTIN_EXPENSE_CATEGORIES;

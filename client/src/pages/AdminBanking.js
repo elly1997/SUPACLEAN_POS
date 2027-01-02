@@ -17,6 +17,7 @@ import {
 import { Button, EmptyState, PageHeader, StatusBadge, SurfaceCard } from '../components/ui';
 import { useBusinessDay } from '../contexts/BusinessDayContext';
 import { getBusinessTodayYmd } from '../utils/businessDate';
+import BankExpenses from './BankExpenses';
 import './AdminBanking.css';
 
 const BANKING_OPENING_CUTOFF = '2026-12-15';
@@ -171,6 +172,9 @@ const AdminBanking = () => {
   }, [accounts]);
 
   const moveAccountOptions = allAccounts;
+  const moveSource = allAccounts.find(
+    (a) => String(a.id) === String(moveForm.kind === 'transfer' ? moveForm.from_account_id : moveForm.account_id)
+  );
 
   const closeAccountForm = useCallback(() => {
     if (backdropGuardTimerRef.current) {
@@ -763,24 +767,29 @@ const AdminBanking = () => {
       )}
 
       {workspace === 'move' && (
-        <SurfaceCard className="banking-list-card" title="Move money between wallets">
+        <SurfaceCard className="banking-list-card" title="Move money">
           <p className="banking-section-blurb">
-            Use this for transfers (e.g. M-Pesa → bank), cash withdrawals from a wallet, or a rare manual top-up.
+            Use this for transfers (e.g. M-Pesa → bank), expenses paid from the bank, cash withdrawals from a wallet, or a rare manual top-up.
             Day-to-day customer payments and cash deposits already update balances on their own.
           </p>
+          <div className="form-group banking-move-action">
+            <label htmlFor="move-action">Action</label>
+            <select
+              id="move-action"
+              value={moveForm.kind}
+              onChange={(e) => setMoveForm({ ...moveForm, kind: e.target.value })}
+            >
+              <option value="transfer">Transfer between accounts</option>
+              <option value="expense">Pay an expense from the bank</option>
+              <option value="withdraw">Withdraw to cash</option>
+              <option value="credit">Manual credit / top-up</option>
+            </select>
+          </div>
+          {moveForm.kind === 'expense' ? (
+            <BankExpenses accounts={allAccounts} branches={branches} onChanged={loadAccounts} showToast={showToast} />
+          ) : (
           <form onSubmit={handleMoveSubmit} className="banking-move-form">
             <div className="banking-form-grid">
-              <div className="form-group">
-                <label>Action</label>
-                <select
-                  value={moveForm.kind}
-                  onChange={(e) => setMoveForm({ ...moveForm, kind: e.target.value })}
-                >
-                  <option value="transfer">Transfer between accounts</option>
-                  <option value="withdraw">Withdraw to cash</option>
-                  <option value="credit">Manual credit / top-up</option>
-                </select>
-              </div>
               {moveForm.kind === 'transfer' ? (
                 <>
                   <div className="form-group">
@@ -871,11 +880,12 @@ const AdminBanking = () => {
                 />
               </div>
             </div>
+            {moveSource && <p className="banking-form-hint" role="status">{moveSource.name} has {fmt(moveSource.balance)}.</p>}
             <p className="banking-form-hint">
               {moveForm.kind === 'withdraw'
                 ? 'Withdrawals lower the wallet only — they are not company expenses. Record physical cash in Cash Management if needed.'
                 : moveForm.kind === 'transfer'
-                  ? 'Moves money between wallets (e.g. branch M-Pesa into a company bank). Expenses still go through the Expenses page.'
+                  ? 'Moves money between wallets (e.g. branch M-Pesa into a company bank). To pay a cost from the bank, change the action to Pay an expense.'
                   : 'Manual credit for corrections or top-ups. Prefer automatic collection posting for normal customer M-Pesa.'}
             </p>
             <div className="form-actions">
@@ -884,6 +894,7 @@ const AdminBanking = () => {
               </Button>
             </div>
           </form>
+          )}
         </SurfaceCard>
       )}
 
